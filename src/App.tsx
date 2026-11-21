@@ -17,6 +17,7 @@ import { ChartSection } from './components/ChartSection';
 import { MedalsSection } from './components/MedalsSection';
 import { BackgroundCustomizer } from './components/BackgroundCustomizer';
 import { DataManager } from './components/DataManager';
+import { FleetManager } from './components/FleetManager';
 import { AstroCopilot } from './components/AstroCopilot';
 import { AuthModal } from './components/AuthModal';
 import { PRESET_BACKGROUNDS, COCKPIT_THEMES } from './constants';
@@ -104,7 +105,7 @@ export function App() {
 
   // Cockpit Navigation Deck Tab
   const [activeNav, setActiveNav] = useState<
-    'dashboard' | 'entry' | 'history' | 'parts' | 'charts' | 'medals' | 'system'
+    'dashboard' | 'fleet' | 'entry' | 'history' | 'parts' | 'charts' | 'medals' | 'system'
   >('dashboard');
 
   // Vehicle form modal state
@@ -621,6 +622,17 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`hud-nav-item ${activeNav === 'fleet' ? 'active' : ''}`}
+              onClick={() => handleNavSwitch('fleet')}
+              style={{
+                borderColor: activeNav === 'fleet' ? '#38bdf8' : undefined,
+                color: activeNav === 'fleet' ? '#38bdf8' : undefined,
+              }}
+            >
+              🏢 Đội Xe ({state.vehicles.length})
+            </button>
+            <button
+              type="button"
               className={`hud-nav-item ${activeNav === 'entry' ? 'active' : ''}`}
               onClick={() => handleNavSwitch('entry')}
             >
@@ -700,6 +712,26 @@ export function App() {
                 medals={medals}
                 soundEnabled={soundEnabled}
                 onNavigateTab={(tabKey) => handleNavSwitch(tabKey as any)}
+              />
+            )}
+
+            {activeNav === 'fleet' && (
+              <FleetManager
+                vehicles={state.vehicles}
+                entries={state.entries}
+                parts={state.parts}
+                onSelectVehicle={(id) => handleSelectVehicle(id)}
+                onNavigateTab={(tab) => handleNavSwitch(tab)}
+                onAddVehicle={() => {
+                  setEditingVehicle(null);
+                  setVehicleModalOpen(true);
+                }}
+                onEditVehicle={(v) => {
+                  setEditingVehicle(v);
+                  setVehicleModalOpen(true);
+                }}
+                onDeleteVehicle={(id) => handleDeleteVehicle(id)}
+                onBatchUpdateState={(newState) => updateStateAndPersist(() => newState)}
               />
             )}
 

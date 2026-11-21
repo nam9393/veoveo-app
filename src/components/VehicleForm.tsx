@@ -26,6 +26,9 @@ export const VehicleForm: React.FC<VehicleFormProps> = ({
   const [cons, setCons] = useState<number | ''>('');
   const [brand, setBrand] = useState('');
   const [category, setCategory] = useState<VehicleCategory>('motorcycle');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [department, setDepartment] = useState('');
   const [frontBar, setFrontBar] = useState<number>(2.0);
   const [rearBar, setRearBar] = useState<number>(2.25);
   const [oemNote, setOemNote] = useState<string>('');
@@ -40,6 +43,9 @@ export const VehicleForm: React.FC<VehicleFormProps> = ({
       setTank(vehicleToEdit.tank != null ? vehicleToEdit.tank : '');
       setCons(vehicleToEdit.cons != null ? vehicleToEdit.cons : '');
       setBrand(vehicleToEdit.brand || '');
+      setDriverName(vehicleToEdit.driverName || '');
+      setDriverPhone(vehicleToEdit.driverPhone || '');
+      setDepartment(vehicleToEdit.department || '');
       const cat = vehicleToEdit.category || 'motorcycle';
       setCategory(cat);
       if (vehicleToEdit.oemTire) {
@@ -61,6 +67,9 @@ export const VehicleForm: React.FC<VehicleFormProps> = ({
       setTank('');
       setCons('');
       setBrand('');
+      setDriverName('');
+      setDriverPhone('');
+      setDepartment('');
       setCategory('motorcycle');
       const spec = detectOemTireSpec('', '', 'motorcycle');
       setFrontBar(spec.frontBar);
@@ -109,6 +118,9 @@ export const VehicleForm: React.FC<VehicleFormProps> = ({
       cons: typeof cons === 'number' ? cons : undefined,
       brand: brand.trim() || undefined,
       category,
+      driverName: driverName.trim() || undefined,
+      driverPhone: driverPhone.trim() || undefined,
+      department: department.trim() || undefined,
       oemTire: {
         frontBar,
         rearBar,
@@ -237,6 +249,40 @@ export const VehicleForm: React.FC<VehicleFormProps> = ({
             onChange={(e) => setBrand(e.target.value)}
           />
         </label>
+
+        {/* Fleet / Company Driver assignment */}
+        <div className="full" style={{ padding: '10px', borderRadius: '8px', background: 'rgba(2, 6, 23, 0.4)', border: '1px solid rgba(255, 255, 255, 0.08)', margin: '6px 0' }}>
+          <div style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 700, marginBottom: '6px' }}>
+            🏢 Thông tin Đội xe / Phân công Doanh nghiệp:
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+            <label style={{ margin: 0 }}>
+              Họ tên tài xế phụ trách
+              <input
+                placeholder="VD: Nguyễn Văn Nam"
+                value={driverName}
+                onChange={(e) => setDriverName(e.target.value)}
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              Số điện thoại tài xế
+              <input
+                type="tel"
+                placeholder="VD: 0912 345 678"
+                value={driverPhone}
+                onChange={(e) => setDriverPhone(e.target.value)}
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              Phòng ban / Đội xe phụ trách
+              <input
+                placeholder="VD: Kho vận, Kinh doanh, Ban Giám Đốc"
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+              />
+            </label>
+          </div>
+        </div>
 
         <datalist id="vbrands">
           {COMMON_BRANDS.map((b) => (

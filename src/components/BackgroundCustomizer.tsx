@@ -129,10 +129,10 @@ export const BackgroundCustomizer: React.FC<BackgroundCustomizerProps> = ({
     'amber';
 
   return (
-    <details className="card fold" open>
-      <summary>
-        <h2>🎨 Giao diện nền taplo & Màu đèn nội thất (Chống mỏi mắt)</h2>
-      </summary>
+    <div className="card">
+      <h2 style={{ fontSize: '16px', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
+        <span>🎨</span> Giao Diện Nền Taplo & Màu Đèn Nội Thất Cockpit (Chống Mỏi Mắt)
+      </h2>
 
       {/* Auto Real-Time Day / Night Theme Banner */}
       <div
@@ -234,7 +234,7 @@ export const BackgroundCustomizer: React.FC<BackgroundCustomizerProps> = ({
           <span style={{ fontSize: '10.5px', color: '#10b981' }}>● Triệt tiêu ánh sáng xanh ban đêm</span>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
           {Object.entries(COCKPIT_THEMES).map(([k, th]) => {
             const isSelected = currentThemeKey === k;
             return (
@@ -265,11 +265,11 @@ export const BackgroundCustomizer: React.FC<BackgroundCustomizerProps> = ({
                     boxShadow: `0 0 6px ${th.glow}`,
                   }}
                 />
-                <div style={{ minWidth: 0, overflow: 'hidden' }}>
-                  <div style={{ fontSize: '11px', fontWeight: 700, color: isSelected ? th.acc : '#e2e8f0', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: '11.5px', fontWeight: 700, color: isSelected ? th.acc : '#e2e8f0', lineHeight: 1.25 }}>
                     {th.name.split(' (')[0]}
                   </div>
-                  <small style={{ fontSize: '9px', color: 'var(--mut)', display: 'block' }}>
+                  <small style={{ fontSize: '9.5px', color: 'var(--mut)', display: 'block', marginTop: '2px' }}>
                     {k === 'amber' ? 'Chống mỏi mắt' : k === 'titanium' ? 'Êm dịu tinh tế' : 'Dịu mát tự nhiên'}
                   </small>
                 </div>
@@ -324,6 +324,6 @@ export const BackgroundCustomizer: React.FC<BackgroundCustomizerProps> = ({
       <p id="bgmsg" className="empty" role="status" style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--mut)' }}>
         {msg}
       </p>
-    </details>
+    </div>
   );
 };

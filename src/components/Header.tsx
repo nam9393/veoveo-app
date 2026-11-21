@@ -1,10 +1,9 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 import { Vehicle, UserAccount } from '../types';
 import { triggerSkidEffect } from '../utils/sound';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ZipDownloadModal } from './ZipDownloadModal';
 import { BackgroundMusicPlayer } from './BackgroundMusicPlayer';
-import { YouTubeMusicPlayer } from './YouTubeMusicPlayer';
 import {
   getNotificationStatus,
   requestNotificationPermission,
@@ -35,14 +34,14 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAuth,
 }) => {
   const soundBtnRef = useRef<HTMLButtonElement>(null);
-  const [ytOpen, setYtOpen] = useState(false);
-  const [ytPlaying, setYtPlaying] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() => getNotificationStatus().permission);
   const [notifEnabled, setNotifEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('veo_notif_enabled');
       return saved !== '0';
-    } catch { return true; }
+    } catch {
+      return true;
+    }
   });
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -63,14 +62,18 @@ export const Header: React.FC<HeaderProps> = ({
     if (notifEnabled) {
       // Turn OFF
       setNotifEnabled(false);
-      try { localStorage.setItem('veo_notif_enabled', '0'); } catch {}
+      try {
+        localStorage.setItem('veo_notif_enabled', '0');
+      } catch {}
       showNotifFeedback('🔕 Đã tắt thông báo');
       return;
     }
 
     // Turn ON
     setNotifEnabled(true);
-    try { localStorage.setItem('veo_notif_enabled', '1'); } catch {}
+    try {
+      localStorage.setItem('veo_notif_enabled', '1');
+    } catch {}
 
     if (notifPerm !== 'granted') {
       const p = await requestNotificationPermission();
@@ -79,9 +82,9 @@ export const Header: React.FC<HeaderProps> = ({
         await sendTestNotification();
         showNotifFeedback('🔔 Thông báo đã bật!');
       } else if (p === 'denied') {
-        showNotifFeedback('⚠️ Trình duyệt đã chặn thông báo');
+        showNotifFeedback('⚠️ Trình duyệt chặn thông báo');
       } else {
-        showNotifFeedback('🔔 Thông báo đã bật (nội bộ)');
+        showNotifFeedback('🔔 Đã bật thông báo nội bộ');
       }
     } else {
       await sendTestNotification();
@@ -196,43 +199,8 @@ export const Header: React.FC<HeaderProps> = ({
           className={`header-tools-group ${toolsOpen ? 'open' : ''}`}
           style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
         >
-          {/* MP3 Background Music Player: Forever Tonight (Peter Cetera & Julie) */}
-          <BackgroundMusicPlayer
-            onOpenYouTube={() => {
-              setYtOpen(true);
-              setYtPlaying(true);
-            }}
-          />
-
-          {/* YouTube Music Radio Player */}
-          <button
-            type="button"
-            onClick={() => {
-              setYtOpen((p) => !p);
-              if (!ytPlaying) setYtPlaying(true);
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              borderRadius: '20px',
-              background: ytPlaying
-                ? 'linear-gradient(135deg, rgba(239, 68, 68, 0.28) 0%, rgba(185, 28, 28, 0.4) 100%)'
-                : 'rgba(255, 255, 255, 0.08)',
-              border: `1.5px solid ${ytPlaying ? '#ef4444' : 'rgba(255, 255, 255, 0.18)'}`,
-              padding: '4px 10px',
-              gap: '6px',
-              color: ytPlaying ? '#fca5a5' : 'var(--mut)',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              boxShadow: ytPlaying ? '0 0 12px rgba(239, 68, 68, 0.45)' : undefined,
-            }}
-            title="Bật / Mở trình phát nhạc YouTube Lái Xe"
-          >
-            <span>{ytPlaying ? '🔴' : '▶️'}</span>
-            <span>YouTube</span>
-            {ytPlaying && <span style={{ fontSize: '9px', color: '#10b981' }}>● Phát</span>}
-          </button>
+          {/* MP3 Background Music Player: Built-in Playlist & Custom Upload */}
+          <BackgroundMusicPlayer />
 
           {/* Browser Push Notifications Button */}
           <button
@@ -279,13 +247,6 @@ export const Header: React.FC<HeaderProps> = ({
           <PWAInstallButton />
         </div>
       </div>
-
-      <YouTubeMusicPlayer
-        isOpen={ytOpen}
-        onClose={() => setYtOpen(false)}
-        isPlaying={ytPlaying}
-        onTogglePlay={(p) => setYtPlaying(p)}
-      />
     </div>
   );
 };

@@ -33,7 +33,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
 }) => {
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [msg, setMsg] = useState(
-    'Dữ liệu được lưu trong trình duyệt trên thiết bị này. Hãy tải file sao lưu định kỳ để chuyển sang máy khác hoặc phòng khi mất dữ liệu.'
+    'Dữ liệu được bảo mật và lưu trữ an toàn trong trình duyệt thiết bị này. Hãy tải bản sao lưu định kỳ để phòng mất dữ liệu.'
   );
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState('');
@@ -151,7 +151,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
     try {
       await navigator.clipboard.writeText(txt);
       setMsg(
-        'Đã sao chép bản sao lưu. Hãy dán vào một file .json trên Google Drive, hoặc lưu lại nơi an toàn.'
+        'Đã sao chép bản sao lưu vào Clipboard. Bạn có thể dán vào file .json hoặc gửi tin nhắn an toàn.'
       );
     } catch {
       setManualOpen(true);
@@ -170,6 +170,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
       try {
         const parsed = JSON.parse(reader.result as string);
         onMergeState(parsed);
+        setMsg('Khôi phục dữ liệu từ file JSON thành công!');
       } catch {
         setMsg('File không hợp lệ. Hãy chọn đúng file .json do Veo App tạo ra.');
       }
@@ -195,6 +196,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
       const parsed = JSON.parse(manualText);
       onMergeState(parsed);
       setManualText('');
+      setMsg('Đã khôi phục dữ liệu từ ô văn bản thành công!');
     } catch {
       setMsg('Dữ liệu không hợp lệ. Hãy dán lại toàn bộ nội dung đã sao chép.');
     }
@@ -211,137 +213,210 @@ export const DataManager: React.FC<DataManagerProps> = ({
   };
 
   return (
-    <details className="card fold">
-      <summary>
-        <h2>☁️ Quản lý dữ liệu</h2>
-      </summary>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {/* Card 1: Data Backup & Management */}
+      <div className="card">
+        <h2 style={{ fontSize: '16px', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+          <span>☁️</span> Quản Lý Dữ Liệu & Bản Sao Lưu
+        </h2>
 
-      <div className="row" style={{ marginBottom: '8px' }}>
-        <button type="button" id="addv" onClick={onAddVehicle}>
-          🚗 Thêm xe khác
-        </button>
+        {/* Action Buttons Grid */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: '8px',
+            marginBottom: '12px',
+          }}
+        >
+          <button type="button" id="exp" onClick={handleExportJson} style={{ padding: '9px 12px', fontSize: '12.5px' }}>
+            💾 Tải file sao lưu (.json)
+          </button>
+
+          <button type="button" id="csv" onClick={handleExportCsv} style={{ padding: '9px 12px', fontSize: '12.5px' }}>
+            📊 Xuất Excel (.csv)
+          </button>
+
+          <button type="button" id="cp" onClick={handleCopyBackup} style={{ padding: '9px 12px', fontSize: '12.5px' }}>
+            📋 Sao chép bản sao lưu
+          </button>
+
+          <button
+            type="button"
+            id="imp"
+            onClick={() => fileInputRef.current?.click()}
+            style={{ padding: '9px 12px', fontSize: '12.5px' }}
+          >
+            📂 Mở file sao lưu JSON…
+          </button>
+
+          <button
+            type="button"
+            id="gsign"
+            className="pri"
+            onClick={onConnectDrive}
+            style={{ padding: '9px 12px', fontSize: '12.5px' }}
+          >
+            ☁️ Kết nối Google Drive
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCidBox((prev) => !prev)}
+            style={{ padding: '9px 12px', fontSize: '12.5px' }}
+          >
+            ⚙️ Cài đặt Google Client ID
+          </button>
+
+          <input
+            ref={fileInputRef}
+            id="file"
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={handleFileChange}
+          />
+        </div>
+
+        {/* Current Vehicle Manage Actions */}
         {currentVehicle && (
-          <>
-            <button type="button" id="editv" onClick={onEditVehicle}>
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: '10px',
+              background: 'rgba(2, 6, 23, 0.45)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              display: 'flex',
+              gap: '8px',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              marginBottom: '12px',
+            }}
+          >
+            <span style={{ fontSize: '12px', color: 'var(--mut)' }}>
+              Xe hiện tại: <b>{currentVehicle.name} ({currentVehicle.plate || 'Chưa có biển'})</b>
+            </span>
+            <button
+              type="button"
+              id="editv"
+              onClick={onEditVehicle}
+              style={{ padding: '5px 12px', fontSize: '11.5px' }}
+            >
               ✏️ Sửa xe này
             </button>
             <button
               type="button"
               id="delv"
               onClick={handleDeleteClick}
-              style={deleteArmed ? { background: 'var(--out)', color: '#fff' } : {}}
+              style={{
+                padding: '5px 12px',
+                fontSize: '11.5px',
+                background: deleteArmed ? 'var(--out)' : 'rgba(239, 68, 68, 0.15)',
+                color: deleteArmed ? '#fff' : '#f87171',
+                border: '1px solid #ef4444',
+              }}
             >
-              {deleteArmed ? 'Bấm lần nữa để xóa xe và toàn bộ dữ liệu' : '🗑️ Xóa xe này'}
+              {deleteArmed ? 'Bấm lần nữa để xác nhận xóa xe' : '🗑️ Xóa xe này'}
             </button>
-          </>
+          </div>
         )}
-        <button type="button" id="exp" onClick={handleExportJson}>
-          💾 Tải file sao lưu (.json)
-        </button>
-        <button type="button" id="cp" onClick={handleCopyBackup}>
-          📋 Sao chép bản sao lưu
-        </button>
-        <button type="button" id="gsign" className="pri" onClick={onConnectDrive}>
-          ☁️ Kết nối Google Drive
-        </button>
-        <button type="button" id="csv" onClick={handleExportCsv}>
-          📊 Xuất Excel (.csv)
-        </button>
-        <a
-          href="./veoveo-app-source.zip"
-          download="veoveo-app-source.zip"
-          className="pri"
-          style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-        >
-          📦 Tải Toàn Bộ Mã Nguồn (.ZIP)
-        </a>
-        <a
-          href="./veoveo-app-web-dist.zip"
-          download="veoveo-app-web-dist.zip"
+
+        {/* Status Message */}
+        <p
+          id="msg"
           style={{
-            textDecoration: 'none',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '5px',
-            background: 'rgba(245, 158, 11, 0.15)',
-            borderColor: 'var(--acc)',
-            color: 'var(--acc)',
+            fontSize: '12px',
+            color: '#a5f3fc',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            background: 'rgba(0, 240, 255, 0.08)',
+            borderLeft: '3px solid #00f0ff',
+            margin: '0 0 10px',
           }}
         >
-          🚀 Tải Bản Web Tĩnh Build Sẵn (.ZIP)
-        </a>
-        <button type="button" id="imp" onClick={() => fileInputRef.current?.click()}>
-          📂 Mở file sao lưu…
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowCidBox((prev) => !prev)}
-          style={{ fontSize: '12px' }}
-        >
-          ⚙️ Cài đặt Google Client ID
-        </button>
-        <input
-          ref={fileInputRef}
-          id="file"
-          type="file"
-          accept=".json,application/json"
-          hidden
-          onChange={handleFileChange}
-        />
+          {msg}
+        </p>
+
+        {showCidBox && (
+          <div
+            id="cidbox"
+            style={{
+              display: 'flex',
+              gap: '8px',
+              marginTop: '10px',
+              padding: '10px',
+              borderRadius: '8px',
+              background: 'rgba(0, 0, 0, 0.3)',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <input
+              id="cid"
+              placeholder="Dán Google Client ID (…apps.googleusercontent.com)"
+              style={{ flex: 1, minWidth: '220px', padding: '8px 10px', fontSize: '12px' }}
+              aria-label="Google Client ID"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+            />
+            <button type="button" id="cidsave" className="pri" onClick={handleSaveClientId} style={{ padding: '8px 16px' }}>
+              Lưu Client ID
+            </button>
+          </div>
+        )}
+
+        {/* Manual Backup Area Toggle */}
+        <div style={{ marginTop: '10px' }}>
+          <button
+            type="button"
+            onClick={() => setManualOpen((p) => !p)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--mut)',
+              fontSize: '11.5px',
+              cursor: 'pointer',
+              textDecoration: 'underline',
+              padding: 0,
+            }}
+          >
+            {manualOpen ? '▲ Thu gọn ô dán dữ liệu thủ công' : '▼ Nhập/xuất dữ liệu thủ công dạng văn bản thô'}
+          </button>
+
+          {manualOpen && (
+            <div style={{ marginTop: '8px' }}>
+              <textarea
+                id="bk"
+                placeholder="Dán dữ liệu sao lưu JSON cũ vào đây để khôi phục..."
+                aria-label="Dữ liệu sao lưu"
+                value={manualText}
+                onChange={(e) => setManualText(e.target.value)}
+                style={{ width: '100%', minHeight: '80px', fontSize: '11.5px', padding: '8px' }}
+              />
+              <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+                <button type="button" id="exp2" onClick={handleShowManualData} style={{ padding: '6px 12px', fontSize: '11.5px' }}>
+                  Hiện dữ liệu hiện tại
+                </button>
+                <button type="button" id="imp2" onClick={handleRestoreFromManual} style={{ padding: '6px 12px', fontSize: '11.5px' }}>
+                  Khôi phục từ ô văn bản
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      <p id="msg" className="empty" role="status" style={{ margin: '6px 0 0' }}>
-        {msg}
-      </p>
-
-      {showCidBox && (
-        <div id="cidbox" className="row" style={{ marginTop: '8px', marginBottom: '8px' }}>
-          <input
-            id="cid"
-            placeholder="Dán Google Client ID (…apps.googleusercontent.com)"
-            style={{ flex: 1 }}
-            aria-label="Google Client ID"
-            value={clientId}
-            onChange={(e) => setClientId(e.target.value)}
-          />
-          <button type="button" id="cidsave" className="pri" onClick={handleSaveClientId}>
-            Lưu
-          </button>
-        </div>
-      )}
-
-      <details id="manual" open={manualOpen} style={{ marginTop: '8px' }}>
-        <summary className="empty">Cách thủ công: sao chép và dán dữ liệu</summary>
-        <textarea
-          id="bk"
-          placeholder="Dữ liệu hiện ra ở đây. Dán dữ liệu sao lưu cũ vào để khôi phục."
-          aria-label="Dữ liệu sao lưu"
-          value={manualText}
-          onChange={(e) => setManualText(e.target.value)}
-        />
-        <div className="row" style={{ marginTop: '6px' }}>
-          <button type="button" id="exp2" onClick={handleShowManualData}>
-            Hiện dữ liệu
-          </button>
-          <button type="button" id="imp2" onClick={handleRestoreFromManual}>
-            Khôi phục từ ô
-          </button>
-        </div>
-      </details>
-
-      {/* Gemini AI & Offline Assistant Configuration */}
+      {/* Card 2: AI Voice Command & Gemini API Configuration */}
       <div
+        className="card"
         style={{
-          marginTop: '16px',
-          padding: '16px',
-          borderRadius: '12px',
-          background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.9) 0%, rgba(30, 41, 59, 0.8) 100%)',
+          background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.9) 100%)',
           border: '1.5px solid rgba(56, 189, 248, 0.25)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
-          <h3 style={{ margin: 0, fontSize: '14px', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span>🤖</span> Cấu hình Trí tuệ Nhân tạo Gemini AI
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+          <h3 style={{ margin: 0, fontSize: '15px', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span>🤖</span> Cấu Hình Nhận Diện Lệnh Giọng Nói & Gemini AI
           </h3>
           <span
             style={{
@@ -353,12 +428,12 @@ export const DataManager: React.FC<DataManagerProps> = ({
               border: `1px solid ${apiKey ? '#10b981' : '#f59e0b'}`,
             }}
           >
-            {apiKey ? '● Đang dùng Gemini 1.5 Flash' : '○ Đang dùng Trợ lý Offline'}
+            {apiKey ? '● Đang dùng Gemini 1.5 Flash' : '○ Đang dùng Bộ phân tích Lệnh Offline'}
           </span>
         </div>
 
         <p style={{ fontSize: '12px', color: '#94a3b8', margin: '0 0 12px', lineHeight: 1.5 }}>
-          Để trợ lý AI trò chuyện thông minh không giới hạn trên GitHub Pages, hãy lấy API Key miễn phí từ{' '}
+          Để hỗ trợ nhận diện các câu lệnh phức tạp bằng trí tuệ nhân tạo Gemini 1.5 Flash, bạn có thể dán API Key miễn phí từ{' '}
           <a
             href="https://aistudio.google.com/app/apikey"
             target="_blank"
@@ -367,7 +442,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
           >
             Google AI Studio
           </a>{' '}
-          và dán vào đây (chỉ lưu trên máy của bạn, không gửi đi đâu khác):
+          (chỉ lưu cục bộ trên thiết bị của bạn):
         </p>
 
         <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
@@ -391,7 +466,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
             type="button"
             onClick={handleSaveApiKey}
             className="pri"
-            style={{ padding: '8px 14px', fontSize: '12px', borderRadius: '8px', whiteSpace: 'nowrap' }}
+            style={{ padding: '8px 16px', fontSize: '12px', borderRadius: '8px', whiteSpace: 'nowrap' }}
           >
             💾 Lưu API Key
           </button>
@@ -424,77 +499,20 @@ export const DataManager: React.FC<DataManagerProps> = ({
           </div>
         )}
 
-        {/* Persona Selector */}
-        <div style={{ marginTop: '10px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', paddingTop: '10px' }}>
-          <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '6px', fontWeight: 600 }}>
-            Phong cách xưng hô của Trợ lý AI:
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => handleSelectPersona('vy')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '11.5px',
-                cursor: 'pointer',
-                background: persona === 'vy' ? 'rgba(244, 114, 182, 0.25)' : 'rgba(255, 255, 255, 0.05)',
-                border: `1px solid ${persona === 'vy' ? '#f472b6' : 'rgba(255, 255, 255, 0.15)'}`,
-                color: persona === 'vy' ? '#f472b6' : '#cbd5e1',
-                fontWeight: persona === 'vy' ? 700 : 500,
-              }}
-            >
-              🌸 Em Vy (Ngọt ngào, chu đáo)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectPersona('expert')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '11.5px',
-                cursor: 'pointer',
-                background: persona === 'expert' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.05)',
-                border: `1px solid ${persona === 'expert' ? '#38bdf8' : 'rgba(255, 255, 255, 0.15)'}`,
-                color: persona === 'expert' ? '#38bdf8' : '#cbd5e1',
-                fontWeight: persona === 'expert' ? 700 : 500,
-              }}
-            >
-              🔧 Kỹ sư ô tô (Chuẩn kỹ thuật, ngắn gọn)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectPersona('friendly')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '11.5px',
-                cursor: 'pointer',
-                background: persona === 'friendly' ? 'rgba(52, 211, 153, 0.25)' : 'rgba(255, 255, 255, 0.05)',
-                border: `1px solid ${persona === 'friendly' ? '#34d399' : 'rgba(255, 255, 255, 0.15)'}`,
-                color: persona === 'friendly' ? '#34d399' : '#cbd5e1',
-                fontWeight: persona === 'friendly' ? 700 : 500,
-              }}
-            >
-              🤝 Bạn đồng hành (Lịch thiệp, thân thiện)
-            </button>
-          </div>
-        </div>
-
         {/* Demo GPS Data Loader */}
         <div style={{ marginTop: '12px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', paddingTop: '10px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <div>
-              <b style={{ fontSize: '12px', color: '#f8fafc' }}>📍 Dữ liệu chạy GPS mẫu</b>
+              <b style={{ fontSize: '12.5px', color: '#f8fafc' }}>📍 Dữ liệu GPS hành trình mẫu</b>
               <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                Nạp 4 chuyến đi mẫu (Quận 1, Landmark 81, Tân Sơn Nhất, Sala) để kiểm tra bản đồ và biểu đồ.
+                Nạp 4 chuyến đi mẫu (Quận 1, Landmark 81, Tân Sơn Nhất, Sala) cho xe đang chọn để xem mô phỏng GPS.
               </div>
             </div>
             <button
               type="button"
               onClick={handleLoadDemoGps}
               style={{
-                padding: '6px 12px',
+                padding: '6px 14px',
                 fontSize: '11.5px',
                 borderRadius: '8px',
                 background: 'rgba(255, 255, 255, 0.08)',
@@ -508,6 +526,57 @@ export const DataManager: React.FC<DataManagerProps> = ({
           </div>
         </div>
       </div>
-    </details>
+
+      {/* Card 3: Download Source Code & Web Distribution */}
+      <div className="card">
+        <h3 style={{ margin: '0 0 10px', fontSize: '15px', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span>📦</span> Tải Mã Nguồn & Bản Web Đóng Gói
+        </h3>
+        <p style={{ fontSize: '12px', color: 'var(--mut)', margin: '0 0 12px', lineHeight: 1.5 }}>
+          Bạn có thể tải gói ZIP mã nguồn TypeScript hoặc gói web tĩnh đóng gói sẵn để triển khai lên máy chủ riêng hoặc lưu trữ dự phòng:
+        </p>
+
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <a
+            href="./veoveo-app-source.zip"
+            download="veoveo-app-source.zip"
+            className="pri"
+            style={{
+              textDecoration: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '9px 14px',
+              borderRadius: '8px',
+              fontSize: '12.5px',
+            }}
+          >
+            📦 Tải Toàn Bộ Mã Nguồn (.ZIP)
+          </a>
+
+          <a
+            href="./veoveo-app-web-dist.zip"
+            download="veoveo-app-web-dist.zip"
+            style={{
+              textDecoration: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '9px 14px',
+              borderRadius: '8px',
+              fontSize: '12.5px',
+              background: 'rgba(245, 158, 11, 0.15)',
+              border: '1px solid var(--acc)',
+              color: 'var(--acc)',
+              fontWeight: 700,
+            }}
+          >
+            🚀 Tải Bản Web Tĩnh Build Sẵn (.ZIP)
+          </a>
+        </div>
+      </div>
+    </div>
   );
 };
+
+export default DataManager;

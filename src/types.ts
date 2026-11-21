@@ -32,6 +32,10 @@ export interface Vehicle {
   cons?: number;
   brand?: string;
   category?: VehicleCategory;
+  driverName?: string;
+  driverPhone?: string;
+  department?: string;
+  fleetStatus?: 'active' | 'maintenance' | 'idle';
   oemTire?: TirePressureSpec;
   currentTirePressures?: {
     front?: number;
