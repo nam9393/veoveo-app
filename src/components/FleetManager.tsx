@@ -35,7 +35,7 @@ export const FleetManager: React.FC<FleetManagerProps> = ({
     return vehicles.map((v) => {
       const vEntries = entries.filter((e) => e.v === v.id);
       const vParts = parts.filter((p) => p.v === v.id);
-      const curOdo = curOdoOf(v, vEntries);
+      const curOdo = curOdoOf(v.id, vehicles, entries);
 
       // Total spent
       const totalCost = vEntries
