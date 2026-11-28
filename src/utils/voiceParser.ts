@@ -242,14 +242,3 @@ export function parseVoiceKeywordCommand(transcript: string, currentOdo?: number
 
   return null;
 }
-
-// Call Gemini AI directly from client or fallback
-import { parseCommandWithGemini } from '../services/geminiService';
-
-export async function parseWithGeminiAI(
-  text: string,
-  currentOdo: number,
-  vehicleName: string
-): Promise<ParsedCommand | null> {
-  return parseCommandWithGemini(text, currentOdo, vehicleName);
-}

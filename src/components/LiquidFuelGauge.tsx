@@ -1,18 +1,26 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { num } from '../utils/calc';
-import { gpsTrackingService, GpsRoute, GpsTelemetryStatus } from '../services/gpsTrackingService';
-import { checkAndNotifyFuel, notifyGpsLost } from '../services/notificationService';
+import {
+  calculateSpeedConsumptionProfile,
+  calculateTripLitersUsed,
+  gpsTrackingService,
+  GpsRoute,
+  GpsTelemetryStatus,
+} from '../services/gpsTrackingService';
+import { checkAndNotifyFuel } from '../services/notificationService';
+import { RouteMiniMap } from './RouteMiniMap';
 
 interface LiquidFuelGaugeProps {
   vehicleId: string;
   vehicleName: string;
   tankCapacity: number;
   ratedCons?: number; // L/100km
+  stateRoutes?: GpsRoute[];
+  onUpdateVehicleCons?: (newCons: number) => void;
   lastFuelDateFromEntry?: string | null;
   lastFuelPercentFromEntry?: number | null;
 }
 
-// Web Audio API Synthesis for realistic fuel/water slosh sound
 function playSloshSound() {
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -43,23 +51,22 @@ function playSloshSound() {
 
     osc.start();
     osc.stop(ctx.currentTime + 0.48);
-
-    setTimeout(() => {
-      try {
-        const osc2 = ctx.createOscillator();
-        const gain2 = ctx.createGain();
-        osc2.type = 'triangle';
-        osc2.frequency.setValueAtTime(520, ctx.currentTime);
-        osc2.frequency.exponentialRampToValueAtTime(210, ctx.currentTime + 0.3);
-        gain2.gain.setValueAtTime(0.14, ctx.currentTime);
-        gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
-        osc2.connect(gain2);
-        gain2.connect(ctx.destination);
-        osc2.start();
-        osc2.stop(ctx.currentTime + 0.33);
-      } catch {}
-    }, 110);
   } catch {}
+}
+
+function getZoneBadgeInfo(zone?: string) {
+  switch (zone) {
+    case 'eco':
+      return { text: '🟢 Chạy ổn định · Ít hao xăng (−15%)', color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)' };
+    case 'traffic':
+      return { text: '🟡 Kẹt xe / Chậm (+25% hao)', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.15)' };
+    case 'fast':
+      return { text: '🔴 Chạy nhanh (+32% hao)', color: '#fb7185', bg: 'rgba(244, 63, 94, 0.15)' };
+    case 'high_speed':
+      return { text: '🔥 Tốc độ cao (+55% hao)', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.22)' };
+    default:
+      return { text: '🔵 Đô thị tiêu chuẩn', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.15)' };
+  }
 }
 
 export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
@@ -67,44 +74,74 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
   vehicleName,
   tankCapacity,
   ratedCons = 5.5,
-  lastFuelDateFromEntry,
+  stateRoutes,
+  onUpdateVehicleCons,
   lastFuelPercentFromEntry,
 }) => {
-  // Initial fill percentage when refueled (default 100%)
-  const [initialPercent, setInitialPercentState] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem(`soxe_fuel_pct_${vehicleId}`);
-      if (saved) return Number(saved);
-    } catch {}
-    return lastFuelPercentFromEntry != null ? lastFuelPercentFromEntry : 100;
-  });
+  const effRate = ratedCons || 5.5;
 
-  // GPS Telemetry State from gpsTrackingService
+  const readInitialPercent = (vId: string, fallbackPct?: number | null) => {
+    try {
+      const saved = localStorage.getItem(`soxe_fuel_pct_${vId}`);
+      if (saved !== null) return Number(saved);
+    } catch {}
+    return fallbackPct != null ? fallbackPct : 100;
+  };
+
+  const [initialPercent, setInitialPercentState] = useState<number>(() =>
+    readInitialPercent(vehicleId, lastFuelPercentFromEntry)
+  );
+
+  // Sync initialPercent when user switches vehicle
+  useEffect(() => {
+    setInitialPercentState(readInitialPercent(vehicleId, lastFuelPercentFromEntry));
+  }, [vehicleId, lastFuelPercentFromEntry]);
+
   const [telemetry, setTelemetry] = useState<GpsTelemetryStatus>(() =>
     gpsTrackingService.getStatus()
   );
-
-  // 3-Day Rolling Traveled Routes
   const [traveledRoutes, setTraveledRoutes] = useState<GpsRoute[]>(() =>
     gpsTrackingService.getTraveledRoutes(vehicleId)
   );
 
-  // Visual Interactive Slosh State
+  // Interactive UI states
   const [isSloshing, setIsSloshing] = useState(false);
   const [sloshCount, setSloshCount] = useState(0);
   const [ripples, setRipples] = useState<{ id: number; x: number; y: number }[]>([]);
+  const [showLiveMap, setShowLiveMap] = useState(true);
+  const [expandedRouteId, setExpandedRouteId] = useState<string | null>(null);
 
-  // Manual trip modal state
+  // Manual trip modal state (with speed control)
   const [showAddTripModal, setShowAddTripModal] = useState(false);
   const [newTripStart, setNewTripStart] = useState('');
   const [newTripEnd, setNewTripEnd] = useState('');
-  const [newTripKm, setNewTripKm] = useState('6.0');
+  const [newTripKm, setNewTripKm] = useState('10');
+  const [newTripSpeed, setNewTripSpeed] = useState(50);
+
+  // Customizable fuel consumption rate (L/100km) per vehicle
+  const [isEditingCons, setIsEditingCons] = useState(false);
+  const [consInput, setConsInput] = useState<string>(String(effRate));
+
+  useEffect(() => {
+    setConsInput(String(effRate));
+    setIsEditingCons(false);
+  }, [vehicleId, effRate]);
+
+  const handleSaveCustomCons = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const parsed = parseFloat(consInput.replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 50) return;
+    const rounded = Math.round(parsed * 100) / 100;
+    gpsTrackingService.setBaseConsumption(vehicleId, rounded);
+    onUpdateVehicleCons?.(rounded);
+    setConsInput(String(rounded));
+    setIsEditingCons(false);
+  };
 
   const tankRef = useRef<HTMLDivElement>(null);
 
-  // Initialize and subscribe to GPS Tracking Service
   useEffect(() => {
-    gpsTrackingService.startTracking(vehicleId);
+    gpsTrackingService.startTracking(vehicleId, effRate);
 
     const unsubStatus = gpsTrackingService.subscribeStatus((st) => {
       setTelemetry(st);
@@ -120,9 +157,14 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
       unsubStatus();
       unsubRoutes();
     };
-  }, [vehicleId]);
+  }, [vehicleId, effRate]);
 
-  // Sync initial fill % to local storage
+  useEffect(() => {
+    if (stateRoutes) {
+      setTraveledRoutes(gpsTrackingService.getTraveledRoutes(vehicleId));
+    }
+  }, [vehicleId, stateRoutes]);
+
   const setInitialPercent = (val: number) => {
     setInitialPercentState(val);
     try {
@@ -130,23 +172,26 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
     } catch {}
   };
 
-  // Fuel Consumption Calculation Based on REAL GPS ACCUMULATED DISTANCE:
-  // Burned Liters = (accumulatedDistanceKm * ratedCons) / 100
-  // Burned % = (Burned Liters / Tank Capacity) * 100
-  // Current % = Initial % - Burned %
-  const effRate = ratedCons || 5.5;
-  const gpsDrivenKm = telemetry.accumulatedDistanceKm;
-  const burnedLiters = (gpsDrivenKm * effRate) / 100;
-  const burnedPercent = tankCapacity ? (burnedLiters / tankCapacity) * 100 : 0;
-  const currentPercentage = Math.max(0, Math.min(100, initialPercent - burnedPercent));
-  const currentLiters = tankCapacity ? (currentPercentage / 100) * tankCapacity : 0;
+  // Accurate speed-weighted fuel deduction from tank:
+  const isTelemetryForThisVehicle = telemetry.vehicleId === vehicleId;
+  const gpsDrivenKm = isTelemetryForThisVehicle
+    ? telemetry.accumulatedDistanceKm
+    : gpsTrackingService.getAccumulatedKm(vehicleId);
+  const burnedLiters = isTelemetryForThisVehicle
+    ? telemetry.accumulatedLitersUsed
+    : gpsTrackingService.getAccumulatedLiters(vehicleId);
 
-  // Web Push notification check for critical/warning fuel levels
+  const initialLiters = tankCapacity ? (initialPercent / 100) * tankCapacity : 0;
+  const currentLiters = Math.max(0, initialLiters - burnedLiters);
+  const currentPercentage = tankCapacity
+    ? Math.max(0, Math.min(100, (currentLiters / tankCapacity) * 100))
+    : 0;
+  const burnedPercent = tankCapacity ? (burnedLiters / tankCapacity) * 100 : 0;
+
   useEffect(() => {
     checkAndNotifyFuel(currentPercentage, vehicleName);
   }, [currentPercentage, vehicleName]);
 
-  // Slosh Trigger with Sound & Touch Ripples
   const triggerSlosh = (e?: React.MouseEvent | React.TouchEvent) => {
     setIsSloshing(true);
     setSloshCount((c) => c + 1);
@@ -154,8 +199,14 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
 
     if (e && tankRef.current) {
       const rect = tankRef.current.getBoundingClientRect();
-      const clientX = 'clientX' in e ? e.clientX : (e as any).touches?.[0]?.clientX || rect.left + rect.width / 2;
-      const clientY = 'clientY' in e ? e.clientY : (e as any).touches?.[0]?.clientY || rect.top + rect.height / 2;
+      const clientX =
+        'clientX' in e
+          ? e.clientX
+          : (e as any).touches?.[0]?.clientX || rect.left + rect.width / 2;
+      const clientY =
+        'clientY' in e
+          ? e.clientY
+          : (e as any).touches?.[0]?.clientY || rect.top + rect.height / 2;
       const x = clientX - rect.left;
       const y = clientY - rect.top;
 
@@ -168,74 +219,90 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
 
     setTimeout(() => {
       setIsSloshing(false);
-    }, 1400);
+    }, 1200);
   };
 
-  // 1-Click Refuel to 100% and reset GPS trip distance
   const handleRefuelFull = () => {
     setInitialPercent(100);
     gpsTrackingService.resetOdometryKm(vehicleId);
     triggerSlosh();
   };
 
-  // Record a new completed route
+  const handleToggleLiveTrip = () => {
+    if (telemetry.isTripActive) {
+      const saved = gpsTrackingService.stopAndSaveLiveTrip(vehicleId);
+      setTraveledRoutes(gpsTrackingService.getTraveledRoutes(vehicleId));
+      if (saved) {
+        setExpandedRouteId(saved.id);
+      }
+      triggerSlosh();
+    } else {
+      gpsTrackingService.startLiveTrip(vehicleId, effRate);
+      setShowLiveMap(true);
+    }
+  };
+
+  const handleSimulateDrive = (mode: 'eco' | 'fast') => {
+    setShowLiveMap(true);
+    gpsTrackingService.simulateGpsDrive(vehicleId, effRate, mode, (saved) => {
+      setTraveledRoutes(gpsTrackingService.getTraveledRoutes(vehicleId));
+      if (saved) {
+        setExpandedRouteId(saved.id);
+      }
+      triggerSlosh();
+    });
+  };
+
   const handleAddTrip = (e: React.FormEvent) => {
     e.preventDefault();
-    const km = parseFloat(newTripKm) || 4;
-    const liters = (km * effRate) / 100;
-    const now = new Date();
-    const start = new Date(now.getTime() - Math.round(km * 2.5) * 60000);
-
-    const newRoute: GpsRoute = {
-      id: `route-${Date.now()}`,
-      vehicleId,
-      startTime: start.toISOString(),
-      endTime: now.toISOString(),
+    const km = parseFloat(newTripKm) || 5;
+    const updated = gpsTrackingService.recordManualTrip(vehicleId, {
+      startAddr: newTripStart,
+      endAddr: newTripEnd,
       distanceKm: km,
-      startAddr: newTripStart.trim() || 'Vị trí khởi hành GPS',
-      endAddr: newTripEnd.trim() || 'Điểm đến GPS',
-      litersUsed: parseFloat(liters.toFixed(2)),
-      durationMins: Math.round(km * 2.5),
-      avgSpeedKmh: Math.round(km / ((km * 2.5) / 60)) || 25,
-      maxSpeedKmh: Math.round((km / ((km * 2.5) / 60)) * 1.6) || 45,
-    };
-
-    const updated = gpsTrackingService.recordRoute(newRoute);
+      avgSpeedKmh: newTripSpeed,
+      baseCons: effRate,
+    });
     setTraveledRoutes(updated);
+    if (updated[0]) {
+      setExpandedRouteId(updated[0].id);
+    }
     setShowAddTripModal(false);
     setNewTripStart('');
     setNewTripEnd('');
     triggerSlosh();
   };
 
-  // Three-Stage Smart Fuel Color:
-  // 1. Normal (>30%): Xanh ngọc Neon (#00f0ff)
-  // 2. Warning (15% - 30%): Vàng hổ phách cảnh báo (#f59e0b) - Nhắc nhở chủ xe chuẩn bị ghé cây xăng
-  // 3. Critical (<=15%): Đỏ Ruby phát sáng (#f43f5e) - Hiệu ứng cảnh báo nhấp nháy khẩn cấp
+  const handleDeleteRoute = (routeId: string) => {
+    const updated = gpsTrackingService.deleteRoute(vehicleId, routeId);
+    setTraveledRoutes(updated);
+    if (expandedRouteId === routeId) setExpandedRouteId(null);
+  };
+
+  // Three-Stage Smart Fuel Color
   const isCritical = currentPercentage <= 15;
   const isWarning = currentPercentage > 15 && currentPercentage <= 30;
 
-  let fluidPrimary = '#00f0ff'; // Xanh ngọc Neon
+  let fluidPrimary = '#00f0ff';
   let fluidSecondary = '#0284c7';
   let fluidGradientTop = '#00f0ff';
   let fluidGradientBottom = '#0284c7';
   let fluidThemeName = 'Xanh ngọc Neon (An toàn)';
 
   if (isCritical) {
-    fluidPrimary = '#f43f5e'; // Đỏ Ruby phát sáng
+    fluidPrimary = '#f43f5e';
     fluidSecondary = '#be123c';
     fluidGradientTop = '#fb7185';
     fluidGradientBottom = '#9f1239';
-    fluidThemeName = 'Đỏ Ruby phát sáng (Báo động khẩn cấp)';
+    fluidThemeName = 'Đỏ Ruby (Khẩn cấp)';
   } else if (isWarning) {
-    fluidPrimary = '#f59e0b'; // Vàng hổ phách cảnh báo
+    fluidPrimary = '#f59e0b';
     fluidSecondary = '#d97706';
     fluidGradientTop = '#fbbf24';
     fluidGradientBottom = '#b45309';
-    fluidThemeName = 'Vàng hổ phách (Cảnh báo chuẩn bị ghé cây xăng)';
+    fluidThemeName = 'Vàng hổ phách (Sắp hết xăng)';
   }
 
-  // Vertical scale graduation markers from Top (F) down to Bottom (E)
   const verticalMarkers = [
     { label: 'F (Đầy)', pct: 100 },
     { label: '3/4', pct: 75 },
@@ -244,96 +311,85 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
     { label: 'E (Trống)', pct: 0 },
   ];
 
+  // Live route object for live map display
+  const liveMapRoute: GpsRoute = {
+    id: `live-map-${vehicleId}`,
+    vehicleId,
+    startTime: new Date().toISOString(),
+    endTime: new Date().toISOString(),
+    startAddr: 'Vị trí bắt đầu GPS',
+    endAddr: telemetry.currentCoord
+      ? `${telemetry.currentCoord.lat.toFixed(4)}, ${telemetry.currentCoord.lng.toFixed(4)}`
+      : 'Đang định vị...',
+    distanceKm: telemetry.liveTripKm || gpsDrivenKm,
+    durationMins: 1,
+    avgSpeedKmh: telemetry.liveTripAvgSpeedKmh || telemetry.currentSpeedKmh || 0,
+    maxSpeedKmh: telemetry.liveTripMaxSpeedKmh || telemetry.currentSpeedKmh || 0,
+    litersUsed: Number((telemetry.liveTripLiters || burnedLiters).toFixed(2)),
+    waypoints:
+      telemetry.liveTripWaypoints.length > 0
+        ? telemetry.liveTripWaypoints
+        : telemetry.currentCoord
+        ? [
+            {
+              lat: telemetry.currentCoord.lat,
+              lng: telemetry.currentCoord.lng,
+              time: telemetry.currentCoord.timestamp,
+              speedKmh: telemetry.currentCoord.speedKmh,
+            },
+          ]
+        : [
+            {
+              lat: 10.7769,
+              lng: 106.7009,
+              time: Date.now(),
+              speedKmh: 0,
+            },
+          ],
+  };
+
+  const previewManualLiters = calculateTripLitersUsed(
+    parseFloat(newTripKm) || 0,
+    effRate,
+    newTripSpeed
+  );
+  const previewManualProfile = calculateSpeedConsumptionProfile(newTripSpeed);
+
   return (
     <div style={{ marginTop: '10px' }}>
       <style>{`
-        /* Smooth, stable, continuous ocean wave rolling left-to-right and right-to-left */
         @keyframes oceanWaveRollLeftRight1 {
-          0% {
-            transform: translate3d(-35%, 0, 0);
-          }
-          50% {
-            transform: translate3d(-10%, 0, 0);
-          }
-          100% {
-            transform: translate3d(-35%, 0, 0);
-          }
+          0% { transform: translate3d(-35%, 0, 0); }
+          50% { transform: translate3d(-10%, 0, 0); }
+          100% { transform: translate3d(-35%, 0, 0); }
         }
-
         @keyframes oceanWaveRollLeftRight2 {
-          0% {
-            transform: translate3d(-10%, 0, 0);
-          }
-          50% {
-            transform: translate3d(-38%, 0, 0);
-          }
-          100% {
-            transform: translate3d(-10%, 0, 0);
-          }
+          0% { transform: translate3d(-10%, 0, 0); }
+          50% { transform: translate3d(-38%, 0, 0); }
+          100% { transform: translate3d(-10%, 0, 0); }
         }
-
         @keyframes oceanWaveRollLeftRight3 {
-          0% {
-            transform: translate3d(-25%, 0, 0);
-          }
-          50% {
-            transform: translate3d(-5%, 0, 0);
-          }
-          100% {
-            transform: translate3d(-25%, 0, 0);
-          }
+          0% { transform: translate3d(-25%, 0, 0); }
+          50% { transform: translate3d(-5%, 0, 0); }
+          100% { transform: translate3d(-25%, 0, 0); }
         }
-
-        /* 14 Micro-bubbles rising continuously across the full height and width of the tank */
         @keyframes fullTankBodyBubbleRising {
-          0% {
-            transform: translateY(0) translateX(0) scale(0.6);
-            opacity: 0;
-          }
-          10% {
-            opacity: 0.9;
-          }
-          85% {
-            opacity: 0.85;
-            transform: translateY(-240px) translateX(var(--drift, 4px)) scale(1.05);
-          }
-          100% {
-            transform: translateY(-278px) translateX(var(--drift, 4px)) scale(1.2);
-            opacity: 0;
-          }
+          0% { transform: translateY(0) translateX(0) scale(0.6); opacity: 0; }
+          10% { opacity: 0.9; }
+          85% { opacity: 0.85; transform: translateY(-240px) translateX(var(--drift, 4px)) scale(1.05); }
+          100% { transform: translateY(-278px) translateX(var(--drift, 4px)) scale(1.2); opacity: 0; }
         }
-
         @keyframes rubyEmergencyPulse {
-          0% {
-            box-shadow: 0 0 16px rgba(244, 63, 94, 0.4), inset 0 0 12px rgba(244, 63, 94, 0.3);
-            border-color: #f43f5e;
-          }
-          100% {
-            box-shadow: 0 0 42px rgba(244, 63, 94, 0.95), inset 0 0 24px rgba(244, 63, 94, 0.7);
-            border-color: #ff2a55;
-          }
+          0% { box-shadow: 0 0 16px rgba(244, 63, 94, 0.4), inset 0 0 12px rgba(244, 63, 94, 0.3); border-color: #f43f5e; }
+          100% { box-shadow: 0 0 42px rgba(244, 63, 94, 0.95), inset 0 0 24px rgba(244, 63, 94, 0.7); border-color: #ff2a55; }
         }
-
         @keyframes rippleTouchEffect {
           0% { transform: scale(0.2); opacity: 1; }
           100% { transform: scale(2.6); opacity: 0; }
         }
-
-        /* Custom sleek scrollbar for 3-day route history */
-        .veo-route-history-scroll::-webkit-scrollbar {
-          width: 5px;
-        }
-        .veo-route-history-scroll::-webkit-scrollbar-track {
-          background: rgba(2, 6, 23, 0.4);
-          border-radius: 4px;
-        }
-        .veo-route-history-scroll::-webkit-scrollbar-thumb {
-          background: rgba(56, 189, 248, 0.3);
-          border-radius: 4px;
-        }
-        .veo-route-history-scroll::-webkit-scrollbar-thumb:hover {
-          background: rgba(56, 189, 248, 0.6);
-        }
+        .veo-route-history-scroll::-webkit-scrollbar { width: 5px; }
+        .veo-route-history-scroll::-webkit-scrollbar-track { background: rgba(2, 6, 23, 0.4); border-radius: 4px; }
+        .veo-route-history-scroll::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.3); border-radius: 4px; }
       `}</style>
 
       <div
@@ -349,39 +405,317 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
         }}
       >
         {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '22px' }}>🛢️</span>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '15.5px', color: '#f8fafc', fontWeight: 800 }}>
-                  Bình Xăng Trơn Thủy Tinh (Sóng Biển Động Cuộn Trào)
-                </h3>
-                <small style={{ color: 'var(--mut)', fontSize: '11px' }}>
-                  Thiết kế bình trơn tối giản · Bọt khí chuẩn xác theo mức xăng · Sóng cuộn trào mượt mà
-                </small>
-              </div>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '12px',
+            flexWrap: 'wrap',
+            gap: '8px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ fontSize: '22px' }}>🛢️</span>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '15.5px', color: '#f8fafc', fontWeight: 800 }}>
+                Bình Xăng GPS & Tiêu Hao Theo Tốc Độ
+              </h3>
+              <small style={{ color: 'var(--mut)', fontSize: '11px' }}>
+                Đo quãng đường thực tế · Chạy nhanh hao hơn · Chạy ổn định tiết kiệm hơn
+              </small>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
             <span
               style={{
                 fontSize: '11px',
                 padding: '3px 8px',
                 borderRadius: '6px',
-                background: 'rgba(16, 185, 129, 0.15)',
-                color: '#34d399',
-                border: '1px solid #10b981',
+                background: telemetry.isSimulating
+                  ? 'rgba(245, 158, 11, 0.2)'
+                  : telemetry.isTracking
+                  ? 'rgba(16, 185, 129, 0.15)'
+                  : 'rgba(148, 163, 184, 0.15)',
+                color: telemetry.isSimulating
+                  ? '#fbbf24'
+                  : telemetry.isTracking
+                  ? '#34d399'
+                  : '#cbd5e1',
+                border: `1px solid ${
+                  telemetry.isSimulating ? '#f59e0b' : telemetry.isTracking ? '#10b981' : '#64748b'
+                }`,
                 fontWeight: 700,
                 display: 'flex',
                 alignItems: 'center',
                 gap: '5px',
               }}
             >
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-              GPS Live
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  background: telemetry.isSimulating
+                    ? '#f59e0b'
+                    : telemetry.isTracking
+                    ? '#10b981'
+                    : '#94a3b8',
+                }}
+              />
+              {telemetry.isSimulating
+                ? 'Đang chạy thử GPS'
+                : telemetry.isTracking
+                ? 'GPS Live'
+                : 'GPS Sẵn sàng'}
             </span>
+          </div>
+        </div>
+
+        {/* CUSTOMIZABLE PER-VEHICLE FUEL CONSUMPTION RATE BAR */}
+        <div
+          style={{
+            marginBottom: '12px',
+            padding: '8px 12px',
+            borderRadius: '10px',
+            background: 'rgba(6, 14, 30, 0.72)',
+            border: '1px solid rgba(56, 189, 248, 0.22)',
+          }}
+        >
+          {!isEditingCons ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: '12px', color: '#e2e8f0' }}>
+                ⚙️ Định mức tiêu hao riêng của <b style={{ color: '#f8fafc' }}>{vehicleName}</b>:{' '}
+                <b style={{ color: '#38bdf8', fontFamily: 'monospace', fontSize: '13px' }}>
+                  {effRate} L/100km
+                </b>{' '}
+                <span style={{ fontSize: '11px', color: 'var(--mut)' }}>
+                  (Tự động nhân hệ số theo tốc độ GPS)
+                </span>
+              </div>
+              {onUpdateVehicleCons && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsInput(String(effRate));
+                    setIsEditingCons(true);
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11px',
+                    borderRadius: '6px',
+                    background: 'rgba(56, 189, 248, 0.16)',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    color: '#38bdf8',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✏️ Tùy chỉnh L/100km
+                </button>
+              )}
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSaveCustomCons}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <label
+                  htmlFor={`custom-cons-${vehicleId}`}
+                  style={{ fontSize: '12px', color: '#e2e8f0', fontWeight: 600 }}
+                >
+                  Định mức chuẩn (L/100km):
+                </label>
+                <input
+                  id={`custom-cons-${vehicleId}`}
+                  type="number"
+                  step="0.1"
+                  min="0.5"
+                  max="50"
+                  required
+                  value={consInput}
+                  onChange={(e) => setConsInput(e.target.value)}
+                  style={{
+                    width: '90px',
+                    padding: '4px 8px',
+                    fontSize: '12.5px',
+                    fontFamily: 'monospace',
+                    fontWeight: 700,
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    padding: '4px 12px',
+                    fontSize: '11.5px',
+                    borderRadius: '6px',
+                    background: 'rgba(16, 185, 129, 0.22)',
+                    border: '1px solid #10b981',
+                    color: '#34d399',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✓ Lưu định mức
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsInput(String(effRate));
+                    setIsEditingCons(false);
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderRadius: '6px',
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: '1px solid rgba(255, 255, 255, 0.15)',
+                    color: 'var(--mut)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Hủy
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: '10.5px', color: 'var(--mut)' }}>Mức phổ biến:</span>
+                {[
+                  { val: 2.2, label: '2.2L (Xe máy)' },
+                  { val: 5.5, label: '5.5L (Sedan/Hatchback)' },
+                  { val: 7.5, label: '7.5L (SUV/MPV)' },
+                  { val: 10.5, label: '10.5L (Bán tải/Tải nhẹ)' },
+                ].map((preset) => (
+                  <button
+                    key={preset.val}
+                    type="button"
+                    onClick={() => setConsInput(String(preset.val))}
+                    style={{
+                      padding: '2px 8px',
+                      fontSize: '10.5px',
+                      borderRadius: '5px',
+                      background:
+                        Number(consInput) === preset.val
+                          ? 'rgba(56, 189, 248, 0.25)'
+                          : 'rgba(255, 255, 255, 0.06)',
+                      border: `1px solid ${
+                        Number(consInput) === preset.val ? '#38bdf8' : 'rgba(255, 255, 255, 0.12)'
+                      }`,
+                      color: Number(consInput) === preset.val ? '#38bdf8' : '#cbd5e1',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* LIVE SPEED & FUEL TELEMETRY KPI STRIP */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+            gap: '8px',
+            marginBottom: '14px',
+          }}
+        >
+          <div
+            style={{
+              padding: '8px 10px',
+              borderRadius: '10px',
+              background: 'rgba(6, 14, 30, 0.78)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <small style={{ color: 'var(--mut)', fontSize: '10px', display: 'block' }}>
+              🚀 Tốc độ GPS hiện tại
+            </small>
+            <b style={{ fontSize: '15px', color: telemetry.speedProfile.color, fontFamily: 'monospace' }}>
+              {telemetry.currentSpeedKmh} km/h
+            </b>
+            <div style={{ fontSize: '10px', color: telemetry.speedProfile.color, marginTop: '2px' }}>
+              {telemetry.speedProfile.shortLabel}
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '8px 10px',
+              borderRadius: '10px',
+              background: 'rgba(6, 14, 30, 0.78)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <small style={{ color: 'var(--mut)', fontSize: '10px', display: 'block' }}>
+              🛣️ Quãng đường GPS
+            </small>
+            <b style={{ fontSize: '15px', color: '#38bdf8', fontFamily: 'monospace' }}>
+              {gpsDrivenKm.toFixed(2)} km
+            </b>
+            <div style={{ fontSize: '10px', color: 'var(--mut)', marginTop: '2px' }}>
+              Định mức chuẩn: {effRate}L/100km
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '8px 10px',
+              borderRadius: '10px',
+              background: 'rgba(6, 14, 30, 0.78)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <small style={{ color: 'var(--mut)', fontSize: '10px', display: 'block' }}>
+              🔥 Xăng đã tiêu hao
+            </small>
+            <b style={{ fontSize: '15px', color: '#f43f5e', fontFamily: 'monospace' }}>
+              −{burnedLiters.toFixed(2)} L
+            </b>
+            <div style={{ fontSize: '10px', color: '#fda4af', marginTop: '2px' }}>
+              Thực tế: {telemetry.effectiveConsPer100Km}L/100km
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '8px 10px',
+              borderRadius: '10px',
+              background: 'rgba(6, 14, 30, 0.78)',
+              border: `1px solid ${fluidPrimary}66`,
+            }}
+          >
+            <small style={{ color: 'var(--mut)', fontSize: '10px', display: 'block' }}>
+              ⛽ Xăng còn lại
+            </small>
+            <b style={{ fontSize: '15px', color: fluidPrimary, fontFamily: 'monospace' }}>
+              {currentLiters.toFixed(2)} / {tankCapacity}L
+            </b>
+            <div style={{ fontSize: '10px', color: fluidPrimary, marginTop: '2px' }}>
+              Còn {Math.round(currentPercentage)}% bình
+            </div>
           </div>
         </div>
 
@@ -396,7 +730,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
             flexWrap: 'wrap',
           }}
         >
-          {/* THE SLEEK SMOOTH TANK (BÌNH TRƠN TỐI GIẢN) */}
+          {/* GLASS FUEL TANK */}
           <div
             ref={tankRef}
             onClick={(e) => triggerSlosh(e)}
@@ -405,8 +739,9 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               position: 'relative',
               width: '180px',
               height: '270px',
-              borderRadius: '26px', // Smooth capsule pill styling (no handles/spouts/stamps)
-              background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(15, 23, 42, 0.45) 50%, rgba(2, 6, 23, 0.85) 100%)',
+              borderRadius: '26px',
+              background:
+                'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(15, 23, 42, 0.45) 50%, rgba(2, 6, 23, 0.85) 100%)',
               backdropFilter: 'blur(14px)',
               WebkitBackdropFilter: 'blur(14px)',
               border: `2px solid ${fluidPrimary}`,
@@ -420,9 +755,8 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               overflow: 'hidden',
               animation: isCritical ? 'rubyEmergencyPulse 0.9s infinite alternate ease-in-out' : undefined,
             }}
-            title="Chạm hoặc nhấp trực tiếp vào bình nhiên liệu để tạo sóng sánh chất lỏng!"
+            title="Chạm hoặc nhấp vào bình xăng để tạo sóng sánh!"
           >
-            {/* Top Minimalist Polished Bezel */}
             <div
               style={{
                 position: 'absolute',
@@ -435,7 +769,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               }}
             />
 
-            {/* Touch Ripples */}
             {ripples.map((rip) => (
               <span
                 key={rip.id}
@@ -454,38 +787,18 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               />
             ))}
 
-            {/* 14 MICRO-BUBBLES SPREAD ACROSS ENTIRE TANK WIDTH & HEIGHT (TOÀN BỘ CHIỀU RỘNG VÀ CHIỀU CAO THÂN BÌNH) */}
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                zIndex: 18,
-                pointerEvents: 'none',
-                overflow: 'hidden',
-              }}
-            >
+            {/* Rising Micro-bubbles */}
+            <div style={{ position: 'absolute', inset: 0, zIndex: 18, pointerEvents: 'none', overflow: 'hidden' }}>
               {[
-                { left: 5, size: 4, dur: 2.8, delay: 0, drift: '4px' },
-                { left: 12, size: 6, dur: 3.4, delay: 0.4, drift: '-5px' },
-                { left: 19, size: 5, dur: 2.7, delay: 1.1, drift: '6px' },
-                { left: 26, size: 7, dur: 3.8, delay: 0.2, drift: '-6px' },
-                { left: 33, size: 4, dur: 2.5, delay: 1.5, drift: '5px' },
-                { left: 41, size: 6, dur: 3.2, delay: 0.7, drift: '-5px' },
-                { left: 48, size: 7, dur: 3.9, delay: 1.8, drift: '7px' },
-                { left: 56, size: 5, dur: 2.9, delay: 0.3, drift: '-4px' },
-                { left: 63, size: 7, dur: 3.6, delay: 1.0, drift: '6px' },
-                { left: 71, size: 4, dur: 2.6, delay: 2.1, drift: '-6px' },
-                { left: 78, size: 6, dur: 3.3, delay: 0.6, drift: '5px' },
-                { left: 85, size: 7, dur: 4.0, delay: 1.3, drift: '-5px' },
-                { left: 91, size: 5, dur: 3.0, delay: 1.9, drift: '4px' },
-                { left: 96, size: 6, dur: 3.5, delay: 0.5, drift: '-4px' },
-                ...(isSloshing
-                  ? [
-                      { left: 28, size: 9, dur: 1.2, delay: 0, drift: '8px' },
-                      { left: 50, size: 10, dur: 1.1, delay: 0.1, drift: '-8px' },
-                      { left: 72, size: 9, dur: 1.3, delay: 0.2, drift: '6px' },
-                    ]
-                  : []),
+                { left: 8, size: 4, dur: 2.8, delay: 0, drift: '4px' },
+                { left: 18, size: 6, dur: 3.4, delay: 0.4, drift: '-5px' },
+                { left: 28, size: 5, dur: 2.7, delay: 1.1, drift: '6px' },
+                { left: 39, size: 6, dur: 3.2, delay: 0.7, drift: '-5px' },
+                { left: 49, size: 7, dur: 3.9, delay: 1.8, drift: '7px' },
+                { left: 61, size: 5, dur: 2.9, delay: 0.3, drift: '-4px' },
+                { left: 72, size: 7, dur: 3.6, delay: 1.0, drift: '6px' },
+                { left: 83, size: 6, dur: 3.3, delay: 0.6, drift: '5px' },
+                { left: 92, size: 5, dur: 3.0, delay: 1.9, drift: '4px' },
               ].map((b, idx) => (
                 <span
                   key={idx + (isSloshing ? '_slosh_' + sloshCount : '')}
@@ -497,7 +810,8 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                       width: `${b.size}px`,
                       height: `${b.size}px`,
                       borderRadius: '50%',
-                      background: 'radial-gradient(circle at 35% 35%, #ffffff 0%, rgba(255, 255, 255, 0.45) 75%)',
+                      background:
+                        'radial-gradient(circle at 35% 35%, #ffffff 0%, rgba(255, 255, 255, 0.45) 75%)',
                       boxShadow: `0 0 6px rgba(255, 255, 255, 0.95), 0 0 10px ${fluidPrimary}55`,
                       animation: `fullTankBodyBubbleRising ${b.dur}s ease-in-out infinite`,
                       animationDelay: `${b.delay}s`,
@@ -508,11 +822,13 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               ))}
             </div>
 
-            {/* FULL-BODY FLUID MASS (With small top air gap: max 90% height) */}
+            {/* Fluid Mass */}
             {(() => {
-              // Always keep a small air gap at the top so the tank never touches 100% ceiling
               const maxFluidHeight = 90;
-              const fluidHeightPct = Math.max(7, Math.min(maxFluidHeight, (currentPercentage / 100) * maxFluidHeight));
+              const fluidHeightPct = Math.max(
+                4,
+                Math.min(maxFluidHeight, (currentPercentage / 100) * maxFluidHeight)
+              );
 
               return (
                 <div
@@ -524,13 +840,11 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     height: `${fluidHeightPct}%`,
                     transition: isSloshing
                       ? 'height 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)'
-                      : 'height 1s cubic-bezier(0.4, 0, 0.2, 1)',
+                      : 'height 0.75s cubic-bezier(0.4, 0, 0.2, 1)',
                     zIndex: 10,
                     overflow: 'visible',
                   }}
                 >
-
-                  {/* SÓNG BIỂN ĐỘNG 1: Deep rolling swell left-to-right */}
                   <svg
                     viewBox="0 0 1600 120"
                     preserveAspectRatio="none"
@@ -549,7 +863,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     <path d="M0,30 C200,70 400,-10 600,35 C800,80 1000,-10 1200,35 C1400,80 1600,-10 1600,35 L1600,120 L0,120 Z" />
                   </svg>
 
-                  {/* SÓNG BIỂN ĐỘNG 2: Mid surge right-to-left */}
                   <svg
                     viewBox="0 0 1600 120"
                     preserveAspectRatio="none"
@@ -568,7 +881,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     <path d="M0,20 C200,-15 400,60 600,20 C800,-20 1000,55 1200,20 C1400,-15 1600,55 1600,20 L1600,120 L0,120 Z" />
                   </svg>
 
-                  {/* SÓNG BIỂN ĐỘNG 3: Front Crest Wave with glowing drop shadow */}
                   <svg
                     viewBox="0 0 1600 120"
                     preserveAspectRatio="none"
@@ -588,7 +900,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     <path d="M0,15 C200,-25 400,50 600,18 C800,-25 1000,45 1200,15 C1400,-20 1600,45 1600,15 L1600,120 L0,120 Z" />
                   </svg>
 
-                  {/* Luminous Liquid Surface Line */}
                   <div
                     style={{
                       position: 'absolute',
@@ -603,7 +914,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     }}
                   />
 
-                  {/* Liquid Mass Body */}
                   <div
                     style={{
                       position: 'absolute',
@@ -619,7 +929,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               );
             })()}
 
-            {/* Specular Glass Highlight Glare on the left edge */}
             <div
               style={{
                 position: 'absolute',
@@ -633,7 +942,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               }}
             />
 
-            {/* Bottom Minimal Fuel Capacity Pill */}
             <div
               style={{
                 position: 'absolute',
@@ -643,7 +951,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                 textAlign: 'center',
                 fontSize: '10px',
                 color: '#fff',
-                opacity: 0.85,
+                opacity: 0.9,
                 fontWeight: 800,
                 letterSpacing: '0.06em',
                 fontFamily: 'monospace',
@@ -651,11 +959,11 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                 zIndex: 26,
               }}
             >
-              FUEL TANK · {tankCapacity}L
+              {currentLiters.toFixed(1)}L / {tankCapacity}L
             </div>
           </div>
 
-          {/* Vertical Graduation Scale: Top (F) to Bottom (E) */}
+          {/* Vertical Graduation Scale */}
           <div
             style={{
               flex: 1,
@@ -691,7 +999,6 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                       boxShadow: isPassed ? `0 0 8px ${fluidPrimary}` : undefined,
                     }}
                   />
-
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
                     <b
                       style={{
@@ -719,7 +1026,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
           </div>
         </div>
 
-        {/* PROMINENT AMBER & RUBY WARNING ALERT BANNERS */}
+        {/* WARNING ALERTS */}
         {isCritical && (
           <div
             style={{
@@ -734,13 +1041,13 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               gap: '12px',
             }}
           >
-            <span style={{ fontSize: '28px' }}>🚨</span>
+            <span style={{ fontSize: '26px' }}>🚨</span>
             <div>
-              <div style={{ color: '#fff', fontWeight: 800, fontSize: '13.5px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                🔴 ĐỎ RUBY PHÁT SÁNG · BÁO ĐỘNG KHẨN CẤP DƯỚI 15% (Còn {Math.round(currentPercentage)}% · ~{num(currentLiters)}L)!
+              <div style={{ color: '#fff', fontWeight: 800, fontSize: '13px' }}>
+                CẢNH BÁO KHẨN CẤP DƯỚI 15% (Còn {Math.round(currentPercentage)}% · ~{num(currentLiters)}L)!
               </div>
-              <div style={{ color: '#fecdd3', fontSize: '11.5px', marginTop: '3px' }}>
-                Bình nhiên liệu sắp cạn kiệt, bơm xăng có nguy cơ bị hụt tải gây chết máy. Hãy tìm và ghé trạm xăng gần nhất ngay lập tức!
+              <div style={{ color: '#fecdd3', fontSize: '11.5px', marginTop: '2px' }}>
+                Hãy ghé trạm xăng gần nhất ngay lập tức để tránh hụt xăng giữa đường.
               </div>
             </div>
           </div>
@@ -754,25 +1061,24 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               borderRadius: '10px',
               background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.2) 0%, rgba(180, 83, 9, 0.35) 100%)',
               border: '1.5px solid #f59e0b',
-              boxShadow: '0 0 20px rgba(245, 158, 11, 0.35)',
               display: 'flex',
               alignItems: 'center',
               gap: '12px',
             }}
           >
-            <span style={{ fontSize: '26px' }}>⚠️</span>
+            <span style={{ fontSize: '24px' }}>⚠️</span>
             <div>
-              <div style={{ color: '#fbbf24', fontWeight: 800, fontSize: '13px' }}>
-                🟡 VÀNG HỔ PHÁCH CẢNH BÁO (15% - 30%): Nhắc nhở chủ xe chuẩn bị ghé cây xăng!
+              <div style={{ color: '#fbbf24', fontWeight: 800, fontSize: '12.5px' }}>
+                Mức xăng thấp ({Math.round(currentPercentage)}% · Còn ~{num(currentLiters)}L)
               </div>
-              <div style={{ color: '#fef3c7', fontSize: '11.5px', marginTop: '2px' }}>
-                Lượng xăng trong bình còn {Math.round(currentPercentage)}% (~{num(currentLiters)}L). Vui lòng lên kế hoạch tiếp thêm nhiên liệu trên lộ trình tiếp theo.
+              <div style={{ color: '#fef3c7', fontSize: '11px' }}>
+                Nên giữ tốc độ ổn định 40–65 km/h để tiết kiệm xăng tới trạm tiếp theo.
               </div>
             </div>
           </div>
         )}
 
-        {/* CONTROLS & ODOMETRY STATUS */}
+        {/* ACTION CONTROLS BAR */}
         <div
           style={{
             display: 'flex',
@@ -780,13 +1086,12 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
             alignItems: 'center',
             flexWrap: 'wrap',
             gap: '8px',
-            padding: '8px 12px',
+            padding: '10px 12px',
             borderRadius: '10px',
-            background: 'rgba(5, 12, 28, 0.75)',
+            background: 'rgba(5, 12, 28, 0.8)',
             border: '1px solid rgba(255, 255, 255, 0.08)',
           }}
         >
-          {/* Color Indicator */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
             <span
               style={{
@@ -798,71 +1103,146 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
               }}
             />
             <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
-              Trạng thái chất lỏng: <b style={{ color: fluidPrimary }}>{fluidThemeName}</b>
+              Bình: <b style={{ color: fluidPrimary }}>{fluidThemeName}</b>
             </span>
           </div>
 
-          {/* Quick Actions */}
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               type="button"
-              onClick={(e) => triggerSlosh(e)}
+              onClick={handleToggleLiveTrip}
               style={{
-                padding: '5px 12px',
+                padding: '5px 11px',
                 fontSize: '11.5px',
                 borderRadius: '8px',
-                background: `linear-gradient(135deg, ${fluidPrimary}33 0%, rgba(2, 132, 199, 0.4) 100%)`,
-                border: `1px solid ${fluidPrimary}`,
-                color: fluidPrimary,
+                background: telemetry.isTripActive
+                  ? 'rgba(244, 63, 94, 0.25)'
+                  : 'rgba(56, 189, 248, 0.2)',
+                border: `1px solid ${telemetry.isTripActive ? '#f43f5e' : '#38bdf8'}`,
+                color: telemetry.isTripActive ? '#fda4af' : '#38bdf8',
                 fontWeight: 700,
                 cursor: 'pointer',
               }}
-              title="Nhấp để lắc bình tạo sóng biển động cuộn trào và hiệu ứng âm thanh sống động"
             >
-              🌊 Lắc tạo sóng biển động
+              {telemetry.isTripActive
+                ? `⏹ Lưu chuyến GPS (${telemetry.liveTripKm.toFixed(1)}km)`
+                : '▶ Bắt đầu chuyến GPS'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLiveMap((prev) => !prev)}
+              style={{
+                padding: '5px 11px',
+                fontSize: '11.5px',
+                borderRadius: '8px',
+                background: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.18)',
+                color: '#f8fafc',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              🗺️ {showLiveMap ? 'Ẩn bản đồ' : 'Xem bản đồ GPS'}
             </button>
 
             <button
               type="button"
               onClick={handleRefuelFull}
               style={{
-                padding: '5px 12px',
+                padding: '5px 11px',
                 fontSize: '11.5px',
                 borderRadius: '8px',
-                background: 'rgba(16, 185, 129, 0.25)',
+                background: 'rgba(16, 185, 129, 0.22)',
                 border: '1px solid #10b981',
                 color: '#34d399',
                 fontWeight: 700,
                 cursor: 'pointer',
               }}
             >
-              ⚡ Đầy bình (0 km)
+              ⚡ Đầy bình (Reset 0 km)
             </button>
           </div>
         </div>
 
-        {/* Real GPS Odometry Info Breakdown */}
+        {/* GPS STATUS + QUICK SPEED TEST SIMULATORS */}
         <div
           style={{
             marginTop: '10px',
             fontSize: '11.5px',
             color: 'var(--mut)',
             lineHeight: 1.6,
-            background: 'rgba(3, 7, 18, 0.5)',
-            padding: '8px 12px',
+            background: 'rgba(3, 7, 18, 0.55)',
+            padding: '10px 12px',
             borderRadius: '8px',
-            border: '1px solid rgba(255, 255, 255, 0.05)',
+            border: '1px solid rgba(255, 255, 255, 0.06)',
           }}
         >
-          <span>
-            🛰️ <b>Tín hiệu GPS:</b> {telemetry.statusMessage}. Quãng đường GPS xe đã lăn bánh:{' '}
-            <b style={{ color: '#00f0ff' }}>{gpsDrivenKm} km</b>.{' '}
-            Tiêu hao tính theo GPS: <b style={{ color: '#f43f5e' }}>−{burnedLiters.toFixed(2)}L (−{Math.round(burnedPercent)}%)</b> với định mức {effRate} L/100km.{' '}
-            Còn lại trong bình: <b style={{ color: fluidPrimary }}>{Math.round(currentPercentage)}% (~{num(currentLiters)} / {tankCapacity}L)</b>.
-          </span>
+          <div>
+            🛰️ <b>Trạng thái GPS:</b> {telemetry.statusMessage}.{' '}
+            Đã chạy <b style={{ color: '#00f0ff' }}>{gpsDrivenKm.toFixed(2)} km</b> · Đã trừ{' '}
+            <b style={{ color: '#f43f5e' }}>−{burnedLiters.toFixed(2)}L (−{Math.round(burnedPercent)}%)</b>{' '}
+            → Còn lại <b style={{ color: fluidPrimary }}>{currentLiters.toFixed(2)}L / {tankCapacity}L</b>.
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginTop: '8px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: '11px', color: '#94a3b8' }}>Kiểm thử GPS & Tốc độ thực tế (5 km):</span>
+            <button
+              type="button"
+              disabled={telemetry.isSimulating}
+              onClick={() => handleSimulateDrive('eco')}
+              style={{
+                padding: '4px 10px',
+                fontSize: '11px',
+                borderRadius: '6px',
+                background: 'rgba(16, 185, 129, 0.18)',
+                border: '1px solid #10b981',
+                color: '#34d399',
+                fontWeight: 700,
+                cursor: telemetry.isSimulating ? 'wait' : 'pointer',
+              }}
+            >
+              🟢 Chạy ổn định 50 km/h (−{calculateTripLitersUsed(5, effRate, 50).toFixed(2)}L)
+            </button>
+            <button
+              type="button"
+              disabled={telemetry.isSimulating}
+              onClick={() => handleSimulateDrive('fast')}
+              style={{
+                padding: '4px 10px',
+                fontSize: '11px',
+                borderRadius: '6px',
+                background: 'rgba(244, 63, 94, 0.18)',
+                border: '1px solid #f43f5e',
+                color: '#fda4af',
+                fontWeight: 700,
+                cursor: telemetry.isSimulating ? 'wait' : 'pointer',
+              }}
+            >
+              🔥 Chạy nhanh 110 km/h (−{calculateTripLitersUsed(5, effRate, 110).toFixed(2)}L)
+            </button>
+          </div>
         </div>
 
-        {/* 3-DAY ROLLING GPS TRAVELED ROUTES: SCROLLABLE HISTORY VIEW */}
+        {/* LIVE INTERACTIVE OPENSTREETMAP GPS VIEW */}
+        {showLiveMap && (
+          <RouteMiniMap
+            route={liveMapRoute}
+            compact={false}
+            liveMode={true}
+            currentSpeedKmh={telemetry.currentSpeedKmh}
+          />
+        )}
+
+        {/* ROUTE HISTORY SECTION */}
         <div
           style={{
             marginTop: '16px',
@@ -870,46 +1250,38 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
             borderTop: '1px solid rgba(255, 255, 255, 0.1)',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
-            <h4 style={{ margin: 0, fontSize: '13.5px', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              🗺️ Lộ trình di chuyển theo GPS ({traveledRoutes.length} chuyến trong 3 ngày gần nhất)
-            </h4>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button
-                type="button"
-                onClick={() => setShowAddTripModal(true)}
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: '6px',
-                  background: 'rgba(56, 189, 248, 0.18)',
-                  border: '1px solid #38bdf8',
-                  color: '#38bdf8',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                + Ghi nhận lộ trình mới
-              </button>
-            </div>
-          </div>
-
-          <div style={{ fontSize: '11px', color: 'var(--mut)', marginBottom: '8px' }}>
-            📌 Lịch sử lưu tự động lộ trình xe chạy trong <b>72 giờ (3 ngày) gần nhất</b> theo dịch vụ GPS, sau đó tự động cuốn chiếu.
-          </div>
-
-          {/* SCROLLABLE ROUTE HISTORY CONTAINER */}
           <div
-            className="veo-route-history-scroll"
             style={{
-              maxHeight: '260px',
-              overflowY: 'auto',
-              paddingRight: '4px',
               display: 'flex',
-              flexDirection: 'column',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '8px',
+              flexWrap: 'wrap',
               gap: '8px',
             }}
           >
+            <h4 style={{ margin: 0, fontSize: '13.5px', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              🗺️ Lịch sử lộ trình GPS ({traveledRoutes.length} chuyến · Nhấp vào chuyến để xem bản đồ)
+            </h4>
+            <button
+              type="button"
+              onClick={() => setShowAddTripModal(true)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                background: 'rgba(56, 189, 248, 0.18)',
+                border: '1px solid #38bdf8',
+                color: '#38bdf8',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              + Ghi nhận lộ trình mới
+            </button>
+          </div>
+
+          <div className="veo-route-history-scroll" style={{ maxHeight: '360px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {traveledRoutes.length === 0 ? (
               <div
                 style={{
@@ -922,12 +1294,22 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                   fontSize: '12px',
                 }}
               >
-                Chưa có lộ trình nào được ghi nhận trong 3 ngày qua. Lộ trình sẽ tự động xuất hiện khi xe lăn bánh!
+                Chưa có lộ trình nào được lưu. Nhấn <b>▶ Bắt đầu chuyến GPS</b>, dùng nút <b>Chạy thử</b> hoặc <b>+ Ghi nhận lộ trình mới</b> để xem trừ xăng theo tốc độ!
               </div>
             ) : (
               traveledRoutes.map((trip) => {
                 const startTime = new Date(trip.startTime);
-                const timeStr = `${startTime.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })} ${startTime.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`;
+                const timeStr = `${startTime.toLocaleDateString('vi-VN', {
+                  day: '2-digit',
+                  month: '2-digit',
+                })} ${startTime.toLocaleTimeString('vi-VN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}`;
+                const badge = getZoneBadgeInfo(
+                  trip.efficiencyMode || calculateSpeedConsumptionProfile(trip.avgSpeedKmh).zone
+                );
+                const isExpanded = expandedRouteId === trip.id;
 
                 return (
                   <div
@@ -935,44 +1317,90 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                     style={{
                       padding: '10px 12px',
                       borderRadius: '8px',
-                      background: 'rgba(15, 23, 42, 0.7)',
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '8px',
+                      background: isExpanded ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.7)',
+                      border: `1px solid ${isExpanded ? '#38bdf8' : 'rgba(255, 255, 255, 0.08)'}`,
+                      cursor: 'pointer',
                     }}
+                    onClick={() => setExpandedRouteId(isExpanded ? null : trip.id)}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <span style={{ fontSize: '20px' }}>🚗</span>
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>
-                          {trip.startAddr} <span style={{ color: '#38bdf8' }}>➔</span> {trip.endAddr}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <span style={{ fontSize: '20px' }}>🚗</span>
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>
+                            {trip.startAddr} <span style={{ color: '#38bdf8' }}>➔</span> {trip.endAddr}
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--mut)', marginTop: '2px', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span>🕒 {timeStr}</span>
+                            {trip.durationMins ? <span>· {trip.durationMins} phút</span> : null}
+                            {trip.avgSpeedKmh ? <span>· TB {trip.avgSpeedKmh} km/h (Max {trip.maxSpeedKmh || trip.avgSpeedKmh} km/h)</span> : null}
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: badge.bg,
+                                color: badge.color,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {badge.text}
+                            </span>
+                          </div>
                         </div>
-                        <div style={{ fontSize: '11px', color: 'var(--mut)', marginTop: '2px' }}>
-                          🕒 {timeStr}
-                          {trip.durationMins ? ` · ${trip.durationMins} phút` : ''}
-                          {trip.avgSpeedKmh ? ` · TB: ${trip.avgSpeedKmh} km/h` : ''}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#38bdf8' }}>
+                            {trip.distanceKm} km
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#f59e0b', fontWeight: 700 }}>
+                            ⛽ −{trip.litersUsed}L xăng
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteRoute(trip.id);
+                          }}
+                          style={{
+                            padding: '4px 7px',
+                            fontSize: '11px',
+                            background: 'rgba(239, 68, 68, 0.12)',
+                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                            color: '#f87171',
+                            borderRadius: '6px',
+                            cursor: 'pointer',
+                          }}
+                          title="Xóa lộ trình này"
+                        >
+                          🗑️
+                        </button>
                       </div>
                     </div>
 
-                    <div style={{ textAlign: 'right' }}>
-                      <div style={{ fontSize: '13px', fontWeight: 800, color: '#38bdf8' }}>
-                        {trip.distanceKm} km
+                    {isExpanded && (
+                      <div onClick={(e) => e.stopPropagation()}>
+                        <RouteMiniMap route={trip} compact={true} />
                       </div>
-                      <div style={{ fontSize: '11px', color: '#f59e0b', fontWeight: 600 }}>
-                        ⛽ ~{trip.litersUsed}L xăng
-                      </div>
-                    </div>
+                    )}
                   </div>
                 );
               })
             )}
           </div>
 
-          {/* Add Trip Modal */}
+          {/* Add Trip Modal with Speed Slider & Live Consumption Preview */}
           {showAddTripModal && (
             <div
               style={{
@@ -992,15 +1420,15 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                 className="card"
                 style={{
                   width: '100%',
-                  maxWidth: '380px',
-                  background: 'rgba(15, 23, 42, 0.95)',
+                  maxWidth: '410px',
+                  background: 'rgba(15, 23, 42, 0.96)',
                   border: '1.5px solid #38bdf8',
                   padding: '16px',
                 }}
                 onClick={(e) => e.stopPropagation()}
               >
                 <h3 style={{ margin: '0 0 12px', fontSize: '15px', color: '#f8fafc' }}>
-                  📍 Ghi nhận lộ trình xe vừa di chuyển
+                  📍 Ghi nhận lộ trình & Trừ xăng theo tốc độ
                 </h3>
                 <form onSubmit={handleAddTrip} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div>
@@ -1012,7 +1440,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                       required
                       value={newTripStart}
                       onChange={(e) => setNewTripStart(e.target.value)}
-                      placeholder="VD: Nhà riêng, Q1"
+                      placeholder="VD: Quận 1, TP.HCM"
                       style={{ width: '100%' }}
                     />
                   </div>
@@ -1026,7 +1454,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                       required
                       value={newTripEnd}
                       onChange={(e) => setNewTripEnd(e.target.value)}
-                      placeholder="VD: Cây xăng Petrolimex Q3"
+                      placeholder="VD: Sân bay Tân Sơn Nhất"
                       style={{ width: '100%' }}
                     />
                   </div>
@@ -1044,6 +1472,64 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                       onChange={(e) => setNewTripKm(e.target.value)}
                       style={{ width: '100%' }}
                     />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--mut)', marginBottom: '4px' }}>
+                      Tốc độ chạy trung bình: <b style={{ color: previewManualProfile.color }}>{newTripSpeed} km/h</b>
+                    </label>
+                    <input
+                      type="range"
+                      min="10"
+                      max="130"
+                      step="5"
+                      value={newTripSpeed}
+                      onChange={(e) => setNewTripSpeed(Number(e.target.value))}
+                      style={{ width: '100%' }}
+                    />
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                      {[
+                        { spd: 15, label: '15 km/h (Kẹt xe)' },
+                        { spd: 50, label: '50 km/h (Ổn định)' },
+                        { spd: 80, label: '80 km/h (Đều)' },
+                        { spd: 110, label: '110 km/h (Cao tốc)' },
+                      ].map((p) => (
+                        <button
+                          key={p.spd}
+                          type="button"
+                          onClick={() => setNewTripSpeed(p.spd)}
+                          style={{
+                            padding: '3px 8px',
+                            fontSize: '10.5px',
+                            borderRadius: '6px',
+                            background: newTripSpeed === p.spd ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.06)',
+                            border: `1px solid ${newTripSpeed === p.spd ? '#38bdf8' : 'rgba(255, 255, 255, 0.12)'}`,
+                            color: newTripSpeed === p.spd ? '#38bdf8' : '#cbd5e1',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      background: 'rgba(2, 6, 23, 0.65)',
+                      border: `1px solid ${previewManualProfile.color}66`,
+                      fontSize: '11.5px',
+                    }}
+                  >
+                    <div style={{ color: previewManualProfile.color, fontWeight: 700 }}>
+                      {previewManualProfile.label}
+                    </div>
+                    <div style={{ color: '#e2e8f0', marginTop: '2px' }}>
+                      Xăng sẽ trừ khỏi bình: <b style={{ color: '#f59e0b' }}>−{previewManualLiters.toFixed(2)} L</b>{' '}
+                      (Hệ số {previewManualProfile.factor.toFixed(2)}x × {effRate} L/100km)
+                    </div>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
@@ -1073,7 +1559,7 @@ export const LiquidFuelGauge: React.FC<LiquidFuelGaugeProps> = ({
                         cursor: 'pointer',
                       }}
                     >
-                      Lưu lộ trình
+                      Lưu & Trừ xăng
                     </button>
                   </div>
                 </form>

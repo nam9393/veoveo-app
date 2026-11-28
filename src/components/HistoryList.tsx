@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Entry, EntryType, Vehicle } from '../types';
+import { Entry, EntryType, GpsTrip, Vehicle } from '../types';
 import { ENTRY_TYPES, FUEL_TYPES } from '../constants';
 import { fmtD, levels, money, num } from '../utils/calc';
 import { triggerSkidEffect } from '../utils/sound';
@@ -10,6 +10,7 @@ interface HistoryListProps {
   currentVehicle: Vehicle | null;
   vehicles: Vehicle[];
   entries: Entry[];
+  gpsRoutes?: GpsTrip[];
   soundEnabled: boolean;
   onEditEntry: (entry: Entry) => void;
   onDeleteEntry: (entryId: string) => void;
@@ -19,6 +20,7 @@ export const HistoryList: React.FC<HistoryListProps> = ({
   currentVehicle,
   vehicles,
   entries,
+  gpsRoutes = [],
   soundEnabled,
   onEditEntry,
   onDeleteEntry,
@@ -74,7 +76,16 @@ export const HistoryList: React.FC<HistoryListProps> = ({
     ['income', '💰 Thu nhập'],
   ];
 
-  const recentTraveledRoutes = gpsTrackingService.getTraveledRoutes(currentVehicle.id);
+  const serviceRoutes = gpsTrackingService.getTraveledRoutes(currentVehicle.id);
+  const stateVehicleRoutes = gpsRoutes.filter((r) => r.vehicleId === currentVehicle.id);
+  const seenRouteIds = new Set<string>();
+  const recentTraveledRoutes = [...stateVehicleRoutes, ...serviceRoutes]
+    .filter((r) => {
+      if (seenRouteIds.has(r.id)) return false;
+      seenRouteIds.add(r.id);
+      return true;
+    })
+    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
   const latestRoute = recentTraveledRoutes[0];
 
   return (

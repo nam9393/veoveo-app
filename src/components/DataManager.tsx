@@ -4,8 +4,6 @@ import { ENTRY_TYPES } from '../constants';
 import { today } from '../utils/calc';
 import { getStoredClientId, saveClientId } from '../utils/sync';
 import {
-  getGeminiApiKey,
-  setGeminiApiKey,
   getAIPersona,
   setAIPersona,
   AIPersona,
@@ -39,15 +37,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
   const [manualText, setManualText] = useState('');
   const [clientId, setClientId] = useState(getStoredClientId());
   const [showCidBox, setShowCidBox] = useState(false);
-  const [apiKey, setApiKeyState] = useState(getGeminiApiKey());
   const [persona, setPersonaState] = useState<AIPersona>(getAIPersona());
-  const [keySavedMsg, setKeySavedMsg] = useState('');
-
-  const handleSaveApiKey = () => {
-    setGeminiApiKey(apiKey);
-    setKeySavedMsg('✅ Đã lưu Google Gemini API Key thành công!');
-    setTimeout(() => setKeySavedMsg(''), 3500);
-  };
 
   const handleSelectPersona = (p: AIPersona) => {
     setPersonaState(p);
@@ -56,11 +46,11 @@ export const DataManager: React.FC<DataManagerProps> = ({
 
   const handleLoadDemoGps = () => {
     if (!currentVehicle) {
-      alert('Vui lòng thêm hoặc chọn xe trước khi nạp dữ liệu mẫu!');
+      setMsg('Vui lòng thêm hoặc chọn xe trước khi nạp dữ liệu GPS mẫu.');
       return;
     }
-    gpsTrackingService.populateDemoRoutes(currentVehicle.id);
-    alert(`Đã nạp 4 chuyến đi mẫu cho xe ${currentVehicle.name}! Vui lòng sang tab Tổng Quan để xem.`);
+    gpsTrackingService.populateDemoRoutes(currentVehicle.id, currentVehicle.cons || 5.5);
+    setMsg(`Đã nạp 4 chuyến đi mẫu cho xe ${currentVehicle.name}! Mở tab Tổng Quan để xem trên bản đồ.`);
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -101,6 +91,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
         vehicles: state.vehicles,
         entries: state.entries,
         parts: state.parts,
+        gpsRoutes: state.gpsRoutes || [],
       },
       null,
       1
@@ -147,6 +138,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
       vehicles: state.vehicles,
       entries: state.entries,
       parts: state.parts,
+      gpsRoutes: state.gpsRoutes || [],
     });
     try {
       await navigator.clipboard.writeText(txt);
@@ -187,6 +179,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
         vehicles: state.vehicles,
         entries: state.entries,
         parts: state.parts,
+        gpsRoutes: state.gpsRoutes || [],
       })
     );
   };
@@ -406,7 +399,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
         </div>
       </div>
 
-      {/* Card 2: AI Voice Command & Gemini API Configuration */}
+      {/* Card 2: AI Voice Command Persona & Demo GPS Data */}
       <div
         className="card"
         style={{
@@ -416,88 +409,47 @@ export const DataManager: React.FC<DataManagerProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
           <h3 style={{ margin: 0, fontSize: '15px', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>🤖</span> Cấu Hình Nhận Diện Lệnh Giọng Nói & Gemini AI
+            <span>🎙️</span> Nhận Diện Lệnh Giọng Nói & Dữ Liệu GPS
           </h3>
           <span
             style={{
               fontSize: '11px',
               padding: '2px 8px',
               borderRadius: '12px',
-              background: apiKey ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-              color: apiKey ? '#34d399' : '#fbbf24',
-              border: `1px solid ${apiKey ? '#10b981' : '#f59e0b'}`,
+              background: 'rgba(16, 185, 129, 0.15)',
+              color: '#34d399',
+              border: '1px solid #10b981',
             }}
           >
-            {apiKey ? '● Đang dùng Gemini 1.5 Flash' : '○ Đang dùng Bộ phân tích Lệnh Offline'}
+            ● Tích hợp Gemini AI Server-Side
           </span>
         </div>
 
-        <p style={{ fontSize: '12px', color: '#94a3b8', margin: '0 0 12px', lineHeight: 1.5 }}>
-          Để hỗ trợ nhận diện các câu lệnh phức tạp bằng trí tuệ nhân tạo Gemini 1.5 Flash, bạn có thể dán API Key miễn phí từ{' '}
-          <a
-            href="https://aistudio.google.com/app/apikey"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: '#38bdf8', textDecoration: 'underline' }}
-          >
-            Google AI Studio
-          </a>{' '}
-          (chỉ lưu cục bộ trên thiết bị của bạn):
+        <p style={{ fontSize: '12px', color: '#94a3b8', margin: '0 0 10px', lineHeight: 1.5 }}>
+          Chọn phong cách phản hồi khi phân tích lệnh giọng nói tự điền form (hỗ trợ cả trực tuyến lẫn bộ từ khóa offline):
         </p>
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
-          <input
-            type="password"
-            placeholder="Dán Gemini API Key (AIzaSy...)"
-            value={apiKey}
-            onChange={(e) => setApiKeyState(e.target.value)}
-            style={{
-              flex: 1,
-              minWidth: '220px',
-              padding: '8px 12px',
-              fontSize: '12px',
-              borderRadius: '8px',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
-              background: 'rgba(0, 0, 0, 0.3)',
-              color: '#fff',
-            }}
-          />
-          <button
-            type="button"
-            onClick={handleSaveApiKey}
-            className="pri"
-            style={{ padding: '8px 16px', fontSize: '12px', borderRadius: '8px', whiteSpace: 'nowrap' }}
-          >
-            💾 Lưu API Key
-          </button>
-          {apiKey && (
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+          {[
+            { id: 'vy' as AIPersona, label: '✨ Trợ lý Em Vy (Thân thiện)' },
+            { id: 'chuyen_gia' as AIPersona, label: '🔧 Kỹ sư ô tô (Chuyên sâu)' },
+            { id: 'tiet_kiem' as AIPersona, label: '💡 Tối ưu chi phí (Ngắn gọn)' },
+          ].map((opt) => (
             <button
+              key={opt.id}
               type="button"
-              onClick={() => {
-                setApiKeyState('');
-                setGeminiApiKey('');
-                setKeySavedMsg('Đã xóa API Key!');
-                setTimeout(() => setKeySavedMsg(''), 2500);
-              }}
+              onClick={() => handleSelectPersona(opt.id)}
+              className={persona === opt.id ? 'pri' : ''}
               style={{
-                padding: '8px 12px',
+                padding: '6px 12px',
                 fontSize: '12px',
                 borderRadius: '8px',
-                background: 'rgba(239, 68, 68, 0.15)',
-                color: '#f87171',
-                border: '1px solid #ef4444',
               }}
             >
-              Xóa Key
+              {opt.label}
             </button>
-          )}
+          ))}
         </div>
-
-        {keySavedMsg && (
-          <div style={{ fontSize: '12px', color: '#10b981', marginBottom: '10px', fontWeight: 600 }}>
-            {keySavedMsg}
-          </div>
-        )}
 
         {/* Demo GPS Data Loader */}
         <div style={{ marginTop: '12px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', paddingTop: '10px' }}>

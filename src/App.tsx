@@ -24,12 +24,14 @@ import { PRESET_BACKGROUNDS, COCKPIT_THEMES } from './constants';
 import { ParsedCommand } from './utils/voiceParser';
 import { checkAndNotifyMaintenance } from './services/notificationService';
 import { initAutoPlayOnUserGesture } from './utils/bgMusic';
+import { gpsTrackingService, GpsRoute } from './services/gpsTrackingService';
 
 // First-time users start with clean slate (no forced default Toyota Vios)
 const defaultAppState: AppState = {
   vehicles: [],
   entries: [],
   parts: [],
+  gpsRoutes: [],
   cur: null,
   tomb: {},
 };
@@ -41,10 +43,20 @@ export function App() {
       if (r) {
         const p = JSON.parse(r);
         if (p && Array.isArray(p.vehicles) && Array.isArray(p.entries)) {
+          // Hydrate any legacy per-vehicle GPS routes into AppState on first load
+          let hydratedRoutes: GpsRoute[] = Array.isArray(p.gpsRoutes) ? p.gpsRoutes : [];
+          if (hydratedRoutes.length === 0 && p.vehicles.length > 0) {
+            const legacy: GpsRoute[] = [];
+            p.vehicles.forEach((v: Vehicle) => {
+              legacy.push(...gpsTrackingService.pruneOldRoutes(v.id));
+            });
+            hydratedRoutes = legacy;
+          }
           return {
             vehicles: p.vehicles,
             entries: p.entries,
             parts: p.parts || [],
+            gpsRoutes: hydratedRoutes,
             cur: p.cur || (p.vehicles[0] ? p.vehicles[0].id : null),
             tomb: p.tomb || {},
           };
@@ -193,6 +205,36 @@ export function App() {
   const currentVehicle = state.vehicles.find((v) => v.id === state.cur) || null;
   const currentOdo = currentVehicle ? curOdoOf(currentVehicle.id, state.vehicles, state.entries) : 0;
 
+  // Bind gpsTrackingService with central AppState so every trip is stored in state
+  useEffect(() => {
+    gpsTrackingService.bindAppState({
+      routes: (state.gpsRoutes as GpsRoute[]) || [],
+      onAddRoute: (route: GpsRoute) => {
+        updateStateAndPersist((prev) => {
+          const existing = prev.gpsRoutes || [];
+          if (existing.some((r) => r.id === route.id)) return prev;
+          return {
+            ...prev,
+            gpsRoutes: [route, ...existing].slice(0, 200),
+          };
+        });
+      },
+      onDeleteRoute: (_vehicleId: string, routeId: string) => {
+        updateStateAndPersist((prev) => ({
+          ...prev,
+          gpsRoutes: (prev.gpsRoutes || []).filter((r) => r.id !== routeId),
+          tomb: { ...prev.tomb, [routeId]: Date.now() },
+        }));
+      },
+    });
+  }, [state.gpsRoutes]);
+
+  // Continuously track current vehicle's GPS location across all tabs
+  useEffect(() => {
+    if (!currentVehicle) return;
+    gpsTrackingService.startTracking(currentVehicle.id, currentVehicle.cons || 5.5);
+  }, [currentVehicle?.id, currentVehicle?.cons]);
+
   // Automated Day / Night Theme Switcher based on real-time hour (06:00 - 18:00 Day vs 18:00 - 06:00 Night)
   useEffect(() => {
     if (bgConfig.autoDayNight === false) return;
@@ -293,6 +335,7 @@ export function App() {
       const nextVehicles = prev.vehicles.filter((v) => v.id !== vehicleId);
       const nextEntries = prev.entries.filter((e) => e.v !== vehicleId);
       const nextParts = prev.parts.filter((p) => p.v !== vehicleId);
+      const nextGpsRoutes = (prev.gpsRoutes || []).filter((r) => r.vehicleId !== vehicleId);
       const tomb = { ...prev.tomb, [vehicleId]: Date.now() };
 
       prev.entries
@@ -311,10 +354,22 @@ export function App() {
         vehicles: nextVehicles,
         entries: nextEntries,
         parts: nextParts,
+        gpsRoutes: nextGpsRoutes,
         cur: nextVehicles[0] ? nextVehicles[0].id : null,
         tomb,
       };
     });
+  };
+
+  const handleUpdateVehicleCons = (vehicleId: string, newCons: number) => {
+    const cleanCons = Math.max(0.5, Math.min(50, Math.round(newCons * 100) / 100));
+    gpsTrackingService.setBaseConsumption(vehicleId, cleanCons);
+    updateStateAndPersist((prev) => ({
+      ...prev,
+      vehicles: prev.vehicles.map((v) =>
+        v.id === vehicleId ? { ...v, cons: cleanCons, u: Date.now() } : v
+      ),
+    }));
   };
 
   // Entry actions
@@ -445,6 +500,22 @@ export function App() {
         }
       });
 
+      const newGpsRoutes = [...(prev.gpsRoutes || [])];
+      const existingRouteIds = new Set(newGpsRoutes.map((r) => r.id));
+      (parsed.gpsRoutes || []).forEach((r: GpsRoute) => {
+        if (
+          r &&
+          r.id &&
+          r.vehicleId &&
+          !existingRouteIds.has(r.id) &&
+          newVehicles.some((v) => v.id === r.vehicleId)
+        ) {
+          delete tomb[r.id];
+          newGpsRoutes.push(r);
+          existingRouteIds.add(r.id);
+        }
+      });
+
       let cur = prev.cur;
       if (!cur && newVehicles[0]) cur = newVehicles[0].id;
 
@@ -452,6 +523,7 @@ export function App() {
         vehicles: newVehicles,
         entries: newEntries,
         parts: newParts,
+        gpsRoutes: newGpsRoutes,
         cur,
         tomb,
       };
@@ -708,10 +780,12 @@ export function App() {
                 vehicles={state.vehicles}
                 entries={state.entries}
                 parts={state.parts}
+                gpsRoutes={state.gpsRoutes || []}
                 period={period}
                 medals={medals}
                 soundEnabled={soundEnabled}
                 onNavigateTab={(tabKey) => handleNavSwitch(tabKey as any)}
+                onUpdateVehicleCons={handleUpdateVehicleCons}
               />
             )}
 
@@ -757,6 +831,7 @@ export function App() {
                 currentVehicle={currentVehicle}
                 vehicles={state.vehicles}
                 entries={state.entries}
+                gpsRoutes={state.gpsRoutes || []}
                 soundEnabled={soundEnabled}
                 onEditEntry={(entry) => {
                   setEditingEntry(entry);

@@ -1,18 +1,21 @@
-import React, { useState } from 'react';
-import { Entry, Medal, Part, Vehicle } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Entry, GpsTrip, Medal, Part, Vehicle } from '../types';
 import { calculateStats, curOdoOf, levels, money, num, partInfo, pIcon } from '../utils/calc';
 import { LiquidFuelGauge } from './LiquidFuelGauge';
 import { FuelEfficiencyTrendChart } from './FuelEfficiencyTrendChart';
+import { gpsTrackingService } from '../services/gpsTrackingService';
 
 interface DashboardProps {
   currentVehicle: Vehicle | null;
   vehicles: Vehicle[];
   entries: Entry[];
   parts: Part[];
+  gpsRoutes?: GpsTrip[];
   period: string;
   medals: Medal[];
   soundEnabled: boolean;
   onNavigateTab: (tabKey: string) => void;
+  onUpdateVehicleCons?: (vehicleId: string, newCons: number) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -20,8 +23,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   vehicles,
   entries,
   parts,
-  period,
+  gpsRoutes = [],
   onNavigateTab,
+  onUpdateVehicleCons,
 }) => {
   const [subModule, setSubModule] = useState<'overview' | 'fuel' | 'analysis'>('overview');
   
@@ -56,6 +60,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   const [currentGear, setCurrentGear] = useState<'P' | 'R' | 'N' | 'D'>('D');
+  const [gpsBurnedLiters, setGpsBurnedLiters] = useState<number>(() =>
+    currentVehicle ? gpsTrackingService.getAccumulatedLiters(currentVehicle.id) : 0
+  );
+
+  useEffect(() => {
+    if (!currentVehicle) return;
+    setGpsBurnedLiters(gpsTrackingService.getAccumulatedLiters(currentVehicle.id));
+    const unsub = gpsTrackingService.subscribeStatus((st) => {
+      if (st.vehicleId === currentVehicle.id) {
+        setGpsBurnedLiters(st.accumulatedLitersUsed);
+      }
+    });
+    return () => unsub();
+  }, [currentVehicle?.id]);
+
   if (!currentVehicle) {
     return (
       <div id="dash" className="card empty" style={{ textAlign: 'center', padding: '32px 16px' }}>
@@ -85,18 +104,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
     .filter((e) => e.v === currentVehicle.id && e.type === 'fuel' && e.price)
     .sort((a, b) => b.date.localeCompare(a.date))[0];
 
-  // Fuel level calculations
+  // Fuel level calculations (synced with speed-weighted GPS deduction)
   const L = levels(currentVehicle.id, vehicles, entries);
-  const currentFuelLiters =
+  const baseFuelLiters =
     L.lv == null
-      ? null
+      ? currentVehicle.tank || null
       : curOdo === L.po
       ? L.lv
       : L.r
       ? Math.max(0, L.lv - ((curOdo - L.po) * L.r) / 100)
-      : null;
+      : L.lv;
+  const currentFuelLiters =
+    baseFuelLiters != null ? Math.max(0, baseFuelLiters - gpsBurnedLiters) : null;
   const fuelPercentage =
-    currentFuelLiters != null && L.tank ? Math.max(0, Math.min(100, (currentFuelLiters / L.tank) * 100)) : null;
+    baseFuelLiters != null && L.tank ? Math.max(0, Math.min(100, (baseFuelLiters / L.tank) * 100)) : null;
 
   // Streamlined fuel analysis summary
   const allFuel = entries
@@ -112,12 +133,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     .reduce((acc, e) => acc + e.amount, 0);
 
   // Dynamic range calculation based on Drive Mode & A/C Mode
-  // ECO: +3.0% fuel saving / range extension
-  // COMFORT: 0% baseline
-  // SPORT: -3.5% higher throttle / fuel consumption
-  // A/C OFF: +3.0% range extension (lốc lạnh ngắt)
-  // A/C ECO: 0% baseline
-  // A/C MAX: -3.5% range reduction (lốc lạnh chạy hết công suất)
   const driveModeDelta = driveMode === 'ECO' ? 0.03 : driveMode === 'SPORT' ? -0.035 : 0;
   const acModeDelta = acMode === 'OFF' ? 0.03 : acMode === 'MAX' ? -0.035 : 0;
   const totalFactor = driveModeDelta + acModeDelta;
@@ -126,7 +141,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     currentFuelLiters != null && (s.cons || currentVehicle.cons)
       ? Math.round((currentFuelLiters / (s.cons || currentVehicle.cons || 5.5)) * 100)
       : currentVehicle.tank && (s.cons || currentVehicle.cons)
-      ? Math.round(((currentVehicle.tank * 0.75) / (s.cons || currentVehicle.cons || 5.5)) * 100)
+      ? Math.round((Math.max(0, currentVehicle.tank * 0.75 - gpsBurnedLiters) / (s.cons || currentVehicle.cons || 5.5)) * 100)
       : 360;
 
   const dynamicRangeKm = Math.round(baseRangeKm * (1 + totalFactor));
@@ -456,7 +471,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 vehicleId={currentVehicle.id}
                 vehicleName={currentVehicle.name}
                 tankCapacity={currentVehicle.tank}
-                ratedCons={s.cons || currentVehicle.cons || 5.5}
+                ratedCons={currentVehicle.cons || s.cons || 5.5}
+                stateRoutes={gpsRoutes.filter((r) => r.vehicleId === currentVehicle.id)}
+                onUpdateVehicleCons={
+                  onUpdateVehicleCons
+                    ? (newCons) => onUpdateVehicleCons(currentVehicle.id, newCons)
+                    : undefined
+                }
                 lastFuelDateFromEntry={
                   entries
                     .filter((e) => e.v === currentVehicle.id && e.type === 'fuel')
@@ -474,7 +495,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         {subModule === 'fuel' && (
           <div>
-            <div className="stats" style={{ marginTop: 0, gridTemplateColumns: 'repeat(3, 1fr)' }}>
+            <div className="stats" style={{ marginTop: 0, gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
               <div className="kpi">
                 <small>🛢️ Tổng lượng nạp</small>
                 <b>{num(totalFuelLiters)} L</b>

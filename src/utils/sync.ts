@@ -1,4 +1,4 @@
-import { AppState, Entry, Part, Vehicle } from '../types';
+import { AppState, Entry, GpsTrip, Part, Vehicle } from '../types';
 import { DEF_CID } from '../constants';
 
 let tok: string | null = null;
@@ -127,6 +127,7 @@ export async function uploadDrive(state: AppState): Promise<void> {
     vehicles: state.vehicles,
     entries: state.entries,
     parts: state.parts,
+    gpsRoutes: state.gpsRoutes || [],
     tomb: state.tomb,
   });
 
@@ -214,6 +215,24 @@ export function mergeCloud(state: AppState, d: any): { nextState: AppState; chan
     if (!seen.has(x.id)) back++;
   });
 
+  const gpsRoutes: GpsTrip[] = [...(state.gpsRoutes || [])];
+  const seenRoutes = new Set(gpsRoutes.map((r) => r.id));
+  (d.gpsRoutes || []).forEach((r: GpsTrip) => {
+    if (!r || !r.id || !r.vehicleId) return;
+    seen.add(r.id);
+    if (tomb[r.id]) return;
+    if (!seenRoutes.has(r.id)) {
+      gpsRoutes.push(r);
+      seenRoutes.add(r.id);
+      ch++;
+    }
+  });
+  const ng = gpsRoutes
+    .filter((r) => !tomb[r.id])
+    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
+    .slice(0, 200);
+  if (ng.length !== gpsRoutes.length) ch++;
+
   let cur = state.cur;
   if (!cur && nv[0]) {
     cur = nv[0].id;
@@ -225,6 +244,7 @@ export function mergeCloud(state: AppState, d: any): { nextState: AppState; chan
       vehicles: nv,
       entries: ne,
       parts: np,
+      gpsRoutes: ng,
       cur,
       tomb,
     },

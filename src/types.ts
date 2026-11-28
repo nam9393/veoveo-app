@@ -80,10 +80,28 @@ export interface Part {
   u: number;
 }
 
+export interface GpsTrip {
+  id: string;
+  vehicleId: string;
+  startTime: string; // ISO String
+  endTime: string; // ISO String
+  startAddr: string;
+  endAddr: string;
+  distanceKm: number;
+  durationMins: number;
+  avgSpeedKmh: number;
+  maxSpeedKmh: number;
+  litersUsed: number;
+  efficiencyMode?: 'parked' | 'traffic' | 'urban' | 'eco' | 'fast' | 'high_speed';
+  baseRatePer100Km?: number;
+  waypoints?: Array<{ lat: number; lng: number; time: number; speedKmh: number }>;
+}
+
 export interface AppState {
   vehicles: Vehicle[];
   entries: Entry[];
   parts: Part[];
+  gpsRoutes?: GpsTrip[];
   cur: string | null;
   tomb: Record<string, number>;
 }
@@ -125,18 +143,3 @@ export interface UserAccount {
   lastSync?: string;
   remember?: boolean;
 }
-
-export interface GpsTrip {
-  id: string;
-  vehicleId: string;
-  startTime: string; // ISO timestamp
-  endTime: string; // ISO timestamp
-  distanceKm: number;
-  startAddr: string;
-  endAddr: string;
-  litersUsed: number;
-  durationMins?: number;
-  avgSpeedKmh?: number;
-  waypoints?: Array<{ lat: number; lng: number; time: string; speedKmh?: number }>;
-}
-
