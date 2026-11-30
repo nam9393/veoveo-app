@@ -21,6 +21,8 @@ interface HeaderProps {
   onToggleSound: () => void;
   currentUser?: UserAccount | null;
   onOpenAuth: () => void;
+  hasDriveToken?: boolean;
+  onQuickSyncDrive?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -32,6 +34,8 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleSound,
   currentUser,
   onOpenAuth,
+  hasDriveToken = false,
+  onQuickSyncDrive,
 }) => {
   const soundBtnRef = useRef<HTMLButtonElement>(null);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() => getNotificationStatus().permission);
@@ -155,12 +159,53 @@ export const Header: React.FC<HeaderProps> = ({
               : 'Đăng nhập tài khoản / Google Drive'
           }
         >
-          <span>{currentUser ? (currentUser.provider === 'google' ? '☁️' : '👤') : '🔑'}</span>
+          {currentUser?.avatar && currentUser.avatar.startsWith('http') ? (
+            <img
+              src={currentUser.avatar}
+              alt={currentUser.name}
+              style={{ width: '16px', height: '16px', borderRadius: '50%', objectFit: 'cover' }}
+            />
+          ) : (
+            <span>{currentUser ? (currentUser.provider === 'google' ? '☁️' : '👤') : '🔑'}</span>
+          )}
           <span style={{ maxWidth: '120px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {currentUser ? currentUser.name : 'Đăng nhập'}
           </span>
-          {currentUser && <span style={{ fontSize: '9px', color: '#10b981' }}>●</span>}
+          {currentUser && (
+            <span style={{ fontSize: '9px', color: currentUser.provider === 'google' && !hasDriveToken ? '#fbbf24' : '#10b981' }}>
+              ●
+            </span>
+          )}
         </button>
+
+        {/* Quick 1-Tap Google Drive Sync when switching between PC & Mobile */}
+        {currentUser?.provider === 'google' && onQuickSyncDrive && (
+          <button
+            type="button"
+            onClick={onQuickSyncDrive}
+            style={{
+              padding: '4px 10px',
+              borderRadius: '20px',
+              background: hasDriveToken ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.2)',
+              border: `1.5px solid ${hasDriveToken ? '#10b981' : '#f59e0b'}`,
+              color: hasDriveToken ? '#34d399' : '#fbbf24',
+              fontSize: '11px',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              cursor: 'pointer',
+            }}
+            title={
+              hasDriveToken
+                ? 'Đã kết nối Google Drive · Bấm để đồng bộ ngay'
+                : 'Bấm để kết nối lại Google Drive & tải dữ liệu mới nhất từ PC/điện thoại'
+            }
+          >
+            <span>🔄</span>
+            <span>{hasDriveToken ? 'Đồng bộ' : 'Đồng bộ Drive'}</span>
+          </button>
+        )}
 
         {/* Sound FX Toggle */}
         <button

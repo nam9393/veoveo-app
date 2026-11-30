@@ -228,6 +228,7 @@ class GpsTrackingService {
   private simTimer: ReturnType<typeof setInterval> | null = null;
   private geoHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private lastGeoFixAt = 0;
+  private lastMovementAt = 0;
   private isSimulating = false;
   private lastStatusMessage = 'Sẵn sàng đo GPS theo quãng đường và tốc độ';
 
@@ -258,8 +259,29 @@ class GpsTrackingService {
     }
     this.stateRoutesByVehicle = grouped;
 
+    // Sync localStorage route & odometry caches for cross-device Drive sync
+    try {
+      for (const [vId, vRoutes] of Object.entries(grouped)) {
+        const sorted = [...vRoutes].sort(
+          (a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime()
+        );
+        localStorage.setItem(`${STORAGE_PREFIX_ROUTES}${vId}`, JSON.stringify(sorted.slice(0, 60)));
+        if (sorted.length > 0 && this.getAccumulatedKm(vId) === 0) {
+          const sumKm = sorted.reduce((s, r) => s + (r.distanceKm || 0), 0);
+          const sumL = sorted.reduce((s, r) => s + (r.litersUsed || 0), 0);
+          this.saveAccumulatedKm(vId, sumKm);
+          this.saveAccumulatedLiters(vId, sumL);
+          if (this.activeVehicleId === vId) {
+            this.accumulatedKm = Math.round(sumKm * 100) / 100;
+            this.accumulatedLiters = Math.round(sumL * 1000) / 1000;
+          }
+        }
+      }
+    } catch {}
+
     if (this.activeVehicleId) {
       this.routeListeners.forEach((l) => l(this.getTraveledRoutes(this.activeVehicleId!)));
+      this.broadcastStatus();
     }
   }
 
@@ -741,14 +763,14 @@ class GpsTrackingService {
       ? 0.005
       : accuracy <= 45
       ? 0.01
-      : Math.max(0.02, (accuracy / 1000) * 0.55);
+      : Math.max(0.015, (accuracy / 1000) * 0.5);
     const maxPlausibleSpeed = 220;
 
     if (this.prevCoord) {
       const dtHours = Math.max(0.0002, (timestamp - this.prevCoord.timestamp) / 3600000);
       const impliedSpeed = deltaKm / dtHours;
 
-      if (deltaKm >= minStepKm && accuracy <= 150 && impliedSpeed <= maxPlausibleSpeed) {
+      if (deltaKm >= minStepKm && accuracy <= 250 && impliedSpeed <= maxPlausibleSpeed) {
         const effectiveSpeed = speedKmh >= 3 ? speedKmh : Math.min(180, Math.round(impliedSpeed));
         coord.speedKmh = effectiveSpeed;
 
@@ -765,6 +787,23 @@ class GpsTrackingService {
         this.saveAccumulatedKm(vehicleId, this.accumulatedKm);
         this.saveAccumulatedLiters(vehicleId, this.accumulatedLiters);
 
+        // Auto-start GPS journey recording as soon as real movement is detected
+        if (!this.isTripActive && !isSimulated) {
+          this.isTripActive = true;
+          this.liveTripStartTime = this.prevCoord.timestamp || timestamp;
+          this.liveTripKm = 0;
+          this.liveTripLiters = 0;
+          this.liveTripMaxSpeed = Math.max(this.prevCoord.speedKmh || 0, effectiveSpeed);
+          this.liveTripCoords = [
+            {
+              lat: this.prevCoord.lat,
+              lng: this.prevCoord.lng,
+              time: this.prevCoord.timestamp || timestamp,
+              speedKmh: this.prevCoord.speedKmh || effectiveSpeed,
+            },
+          ];
+        }
+
         if (this.isTripActive) {
           this.liveTripKm = Math.round((this.liveTripKm + deltaKm) * 1000) / 1000;
           this.liveTripLiters =
@@ -779,10 +818,21 @@ class GpsTrackingService {
           this.persistActiveTrip(vehicleId);
         }
 
+        this.lastMovementAt = timestamp;
         this.prevCoord = coord;
+      } else if (
+        this.isTripActive &&
+        !this.isSimulating &&
+        this.liveTripKm >= 0.05 &&
+        this.lastMovementAt > 0 &&
+        timestamp - this.lastMovementAt >= 4 * 60 * 1000
+      ) {
+        // Auto-save journey after 4 minutes stationary
+        this.stopAndSaveLiveTrip(vehicleId);
       }
     } else {
       this.prevCoord = coord;
+      this.lastMovementAt = timestamp;
       if (this.isTripActive && this.liveTripCoords.length === 0) {
         this.liveTripCoords.push({
           lat: latitude,
@@ -798,8 +848,10 @@ class GpsTrackingService {
     const profile = calculateSpeedConsumptionProfile(coord.speedKmh);
     const msg =
       coord.speedKmh > 2
-        ? `Đang chạy ${coord.speedKmh} km/h · ${profile.shortLabel} (Đang trừ xăng GPS)`
-        : 'Đang định vị liên tục · Xe đang đỗ (Xăng không hao)';
+        ? `Đang chạy ${coord.speedKmh} km/h · ${profile.shortLabel} (Đang tự ghi nhật ký & trừ xăng)`
+        : this.isTripActive && this.liveTripKm > 0
+        ? `Đang ghi chuyến ${this.liveTripKm.toFixed(2)} km · Xe tạm dừng`
+        : 'Đang định vị liên tục · Tự động ghi nhật ký khi xe lăn bánh';
 
     this.broadcastStatus(msg);
   }
@@ -809,6 +861,10 @@ class GpsTrackingService {
    */
   public startTracking(vehicleId: string, baseCons = 5.5) {
     const vehicleChanged = this.activeVehicleId !== vehicleId;
+    if (vehicleChanged && this.activeVehicleId && this.isTripActive && this.liveTripKm >= 0.05) {
+      this.stopAndSaveLiveTrip(this.activeVehicleId);
+    }
+
     this.activeVehicleId = vehicleId;
     this.activeBaseCons = baseCons || 5.5;
 
@@ -958,8 +1014,8 @@ class GpsTrackingService {
     this.liveTripCoords = [];
     this.clearActiveTripStorage(vehicleId);
 
-    if (km < 0.05) {
-      this.broadcastStatus('Chuyến đi quá ngắn (< 50m), chưa lưu vào lịch sử.');
+    if (km < 0.01) {
+      this.broadcastStatus('Chưa ghi nhận di chuyển > 10m. Hãy di chuyển hoặc dùng Ghi nhận lộ trình / Chạy thử GPS.');
       return null;
     }
 
@@ -973,14 +1029,23 @@ class GpsTrackingService {
           )
         : Math.max(10, Math.round((km / durationMins) * 60));
 
+    const firstWp = waypoints[0];
+    const lastWp = waypoints[waypoints.length - 1];
+    const defaultStart = firstWp
+      ? `Điểm đi (${firstWp.lat.toFixed(4)}, ${firstWp.lng.toFixed(4)})`
+      : 'Điểm xuất phát GPS';
+    const defaultEnd = lastWp
+      ? `Điểm đến (${lastWp.lat.toFixed(4)}, ${lastWp.lng.toFixed(4)})`
+      : 'Điểm dừng chuyến GPS';
+
     const profile = calculateSpeedConsumptionProfile(avgSpeed);
     const route: GpsRoute = {
       id: `route-live-${now}`,
       vehicleId,
       startTime: new Date(startMs).toISOString(),
       endTime: new Date(now).toISOString(),
-      startAddr: startAddr?.trim() || 'Điểm xuất phát GPS thực tế',
-      endAddr: endAddr?.trim() || 'Điểm dừng chuyến GPS',
+      startAddr: startAddr?.trim() || defaultStart,
+      endAddr: endAddr?.trim() || defaultEnd,
       distanceKm: km,
       durationMins,
       avgSpeedKmh: avgSpeed,
@@ -999,7 +1064,7 @@ class GpsTrackingService {
       this.onStateRouteAdded(route);
     }
     this.broadcastStatus(
-      `Đã lưu chuyến GPS ${km} km · Hao ${liters.toFixed(2)}L (TB ${avgSpeed} km/h)`
+      `Đã lưu nhật ký GPS ${km} km · Hao ${liters.toFixed(2)}L (TB ${avgSpeed} km/h)`
     );
     return route;
   }

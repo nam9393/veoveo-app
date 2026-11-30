@@ -185,5 +185,5 @@ export const PRESET_BACKGROUNDS = [
 
 export const GOOGLE_MAPS_ATTRIBUTION = 'gmp_mcp_codeassist_v1_aistudio';
 export const DEF_CID =
-  '1032619748060-172d176jjc9bkat78g547rt2vcen3t2c.apps.googleusercontent.com';
+  '1075833742619-aulvc63b3u9oh6mo3ld67dmj802du3n7.apps.googleusercontent.com';
 

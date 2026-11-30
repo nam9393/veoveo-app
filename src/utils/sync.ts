@@ -1,94 +1,196 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  onAuthStateChanged,
+  signOut,
+  User,
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { AppState, Entry, GpsTrip, Part, Vehicle } from '../types';
 import { DEF_CID } from '../constants';
 
-let tok: string | null = null;
-let tokExp = 0;
-let tc: any = null;
-let pend: { cb: (r: any) => void; err: (e: any) => void } | null = null;
+const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const DRIVE_BACKUP_FILE = 'so-xe.json';
+
+// Initialize Firebase once using provisioned config
+const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const firebaseAuth = getAuth(firebaseApp);
+
+function createGoogleProvider(forceSelectAccount = false): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope(DRIVE_APPDATA_SCOPE);
+  if (forceSelectAccount) {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
+  return provider;
+}
+
+// Strict in-memory token cache (never persisted to localStorage/sessionStorage)
+let cachedAccessToken: string | null = null;
+let cachedTokenExpiry = 0;
+let isSigningIn = false;
+
 let fileId: string | null = null;
-let isConnected = false;
 let isBusy = false;
 let again = false;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Optional fallback listener notifications
+let authListeners: Array<(signedIn: boolean, hasToken: boolean, user: User | null) => void> = [];
+
+onAuthStateChanged(firebaseAuth, (user) => {
+  if (!user && !isSigningIn) {
+    cachedAccessToken = null;
+    cachedTokenExpiry = 0;
+    fileId = null;
+  }
+  const hasTok = hasActiveDriveToken();
+  authListeners.forEach((cb) => cb(!!user, hasTok, user));
+});
+
+export function subscribeDriveAuth(
+  cb: (signedIn: boolean, hasToken: boolean, user: User | null) => void
+): () => void {
+  authListeners.push(cb);
+  cb(!!firebaseAuth.currentUser, hasActiveDriveToken(), firebaseAuth.currentUser);
+  return () => {
+    authListeners = authListeners.filter((x) => x !== cb);
+  };
+}
+
 export function getStoredClientId(): string {
   try {
-    return localStorage.getItem('soxe_cid') || DEF_CID;
-  } catch (e) {
-    return DEF_CID;
+    return localStorage.getItem('soxe_cid') || firebaseConfig.oAuthClientId || DEF_CID;
+  } catch {
+    return firebaseConfig.oAuthClientId || DEF_CID;
   }
 }
 
 export function saveClientId(id: string) {
   try {
     localStorage.setItem('soxe_cid', id);
-  } catch (e) {}
+  } catch {}
 }
 
-const tokenOk = () => !!tok && Date.now() < tokExp - 60000;
+export function hasActiveDriveToken(): boolean {
+  return !!cachedAccessToken && Date.now() < cachedTokenExpiry - 60000;
+}
 
-export function getToken(): Promise<string> {
-  return new Promise((res, rej) => {
-    if (tokenOk() && tok) return res(tok);
-    if (!tc) return rej('nogsi');
-    pend = {
-      cb: (r: any) => {
-        if (r && r.access_token) {
-          tok = r.access_token;
-          tokExp = Date.now() + (r.expires_in || 3600) * 1000;
-          try {
-            localStorage.setItem('soxe_gd', '1');
-          } catch (e) {}
-          res(tok!);
-        } else {
-          rej((r && r.error) || 'denied');
-        }
-      },
-      err: (e: any) => rej((e && e.type) || 'popup'),
-    };
-    tc.requestAccessToken({ prompt: '' });
-  });
+export function getFirebaseCurrentUser(): User | null {
+  return firebaseAuth.currentUser;
 }
 
 /**
- * Retrieves the authentic name, email, and avatar of the logged in Google account
+ * Interactive Google Sign-In via Firebase Auth + Drive AppData scope.
+ * Must be triggered by a user gesture (button click) so popups are never blocked.
  */
-export async function fetchGoogleUserProfile(accessToken?: string): Promise<{ name?: string; email?: string; avatar?: string } | null> {
-  try {
-    const token = accessToken || (await getToken());
-    if (!token) return null;
+export async function googleSignInForDrive(
+  forceSelectAccount = false
+): Promise<{ user: User; accessToken: string }> {
+  if (
+    /Zalo|FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|TikTok|; wv\)/i.test(
+      navigator.userAgent || ''
+    )
+  ) {
+    throw new Error(
+      'Bạn đang mở trong trình duyệt nội bộ (Zalo, Facebook…). Hãy mở bằng Chrome hoặc Safari để đăng nhập Google.'
+    );
+  }
 
-    // 1. Google Drive About API (guaranteed to succeed with drive.appdata scope)
+  isSigningIn = true;
+  try {
+    const provider = createGoogleProvider(forceSelectAccount);
+    const result = await signInWithPopup(firebaseAuth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Không nhận được quyền truy cập Google Drive từ Google.');
+    }
+
+    cachedAccessToken = credential.accessToken;
+    cachedTokenExpiry = Date.now() + 55 * 60 * 1000; // ~55 min lifetime
+    fileId = null; // Reset cached fileId for the signed-in account
+
     try {
-      const driveRes = await fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (driveRes.ok) {
-        const d = await driveRes.json();
-        if (d && d.user) {
-          return {
-            name: d.user.displayName || undefined,
-            email: d.user.emailAddress || undefined,
-            avatar: d.user.photoLink || undefined,
-          };
-        }
-      }
+      localStorage.setItem('soxe_gd', '1');
     } catch {}
 
-    // 2. Fallback to oauth2 userinfo
-    try {
-      const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (uRes.ok) {
-        const u = await uRes.json();
+    authListeners.forEach((cb) => cb(true, true, result.user));
+    return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Trình duyệt chặn cửa sổ đăng nhập. Vui lòng cho phép Pop-up rồi bấm lại.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Bạn đã đóng cửa sổ đăng nhập Google.');
+    }
+    throw err;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function getToken(): Promise<string> {
+  if (hasActiveDriveToken() && cachedAccessToken) {
+    return cachedAccessToken;
+  }
+  const { accessToken } = await googleSignInForDrive(false);
+  return accessToken;
+}
+
+export async function signOutGoogleSync(): Promise<void> {
+  cachedAccessToken = null;
+  cachedTokenExpiry = 0;
+  fileId = null;
+  if (pushTimer) {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  try {
+    localStorage.removeItem('soxe_gd');
+  } catch {}
+  try {
+    await signOut(firebaseAuth);
+  } catch {}
+  authListeners.forEach((cb) => cb(false, false, null));
+}
+
+/**
+ * Retrieves the authentic name, email, and avatar of the signed-in Google account
+ */
+export async function fetchGoogleUserProfile(): Promise<{
+  name?: string;
+  email?: string;
+  avatar?: string;
+} | null> {
+  const fbUser = firebaseAuth.currentUser;
+  if (fbUser && (fbUser.displayName || fbUser.email)) {
+    return {
+      name: fbUser.displayName || undefined,
+      email: fbUser.email || undefined,
+      avatar: fbUser.photoURL || undefined,
+    };
+  }
+
+  try {
+    if (!hasActiveDriveToken() || !cachedAccessToken) return null;
+    const driveRes = await fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
+      headers: { Authorization: `Bearer ${cachedAccessToken}` },
+    });
+    if (driveRes.ok) {
+      const d = await driveRes.json();
+      if (d?.user) {
         return {
-          name: u.name || u.given_name,
-          email: u.email,
-          avatar: u.picture,
+          name: d.user.displayName || undefined,
+          email: d.user.emailAddress || undefined,
+          avatar: d.user.photoLink || undefined,
         };
       }
-    } catch {}
+    }
   } catch {}
   return null;
 }
@@ -103,17 +205,23 @@ async function gd(url: string, opt: RequestInit = {}): Promise<Response> {
     },
   });
   if (r.status === 401) {
-    tok = null;
-    throw new Error('auth');
+    cachedAccessToken = null;
+    cachedTokenExpiry = 0;
+    throw new Error('Phiên Google Drive đã hết hạn. Vui lòng bấm Kết nối lại.');
   }
-  if (!r.ok) throw new Error('http ' + r.status);
+  if (!r.ok) {
+    const errText = await r.text().catch(() => '');
+    throw new Error(`Lỗi Google Drive (${r.status})${errText ? ': ' + errText.slice(0, 120) : ''}`);
+  }
   return r;
 }
 
 export async function pullDrive(): Promise<any> {
-  const q = encodeURIComponent("name='so-xe.json'");
+  const q = encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`);
   const j = await (
-    await gd(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`)
+    await gd(
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&orderBy=modifiedTime desc&fields=files(id,modifiedTime)`
+    )
   ).json();
   fileId = j.files && j.files[0] ? j.files[0].id : null;
   if (!fileId) return null;
@@ -123,33 +231,51 @@ export async function pullDrive(): Promise<any> {
 export async function uploadDrive(state: AppState): Promise<void> {
   const body = JSON.stringify({
     app: 'so-xe',
-    version: 1,
+    version: 2,
+    updatedAt: Date.now(),
     vehicles: state.vehicles,
     entries: state.entries,
     parts: state.parts,
     gpsRoutes: state.gpsRoutes || [],
+    cur: state.cur || null,
     tomb: state.tomb,
   });
 
   if (!fileId) {
+    // Check once before POST to prevent duplicate so-xe.json files on another device
+    try {
+      const q = encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`);
+      const existing = await (
+        await gd(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`)
+      ).json();
+      if (existing.files && existing.files[0]?.id) {
+        fileId = existing.files[0].id;
+      }
+    } catch {}
+  }
+
+  if (!fileId) {
     const b = 'soxe' + Date.now();
-    const m = JSON.stringify({ name: 'so-xe.json', parents: ['appDataFolder'] });
-    const r = await gd('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
-      method: 'POST',
-      headers: { 'Content-Type': 'multipart/related; boundary=' + b },
-      body:
-        '--' +
-        b +
-        '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
-        m +
-        '\r\n--' +
-        b +
-        '\r\nContent-Type: application/json\r\n\r\n' +
-        body +
-        '\r\n--' +
-        b +
-        '--',
-    });
+    const m = JSON.stringify({ name: DRIVE_BACKUP_FILE, parents: ['appDataFolder'] });
+    const r = await gd(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'multipart/related; boundary=' + b },
+        body:
+          '--' +
+          b +
+          '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
+          m +
+          '\r\n--' +
+          b +
+          '\r\nContent-Type: application/json\r\n\r\n' +
+          body +
+          '\r\n--' +
+          b +
+          '--',
+      }
+    );
     fileId = (await r.json()).id;
   } else {
     await gd(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
@@ -160,13 +286,16 @@ export async function uploadDrive(state: AppState): Promise<void> {
   }
 }
 
-export function mergeCloud(state: AppState, d: any): { nextState: AppState; changed: boolean; back: number } {
+export function mergeCloud(
+  state: AppState,
+  d: any
+): { nextState: AppState; changed: boolean; back: number } {
   let ch = 0;
   let back = 0;
-  const tomb = { ...state.tomb };
-  const vehicles = [...state.vehicles];
-  const entries = [...state.entries];
-  const parts = [...state.parts];
+  const tomb = { ...(state.tomb || {}) };
+  const vehicles = [...(state.vehicles || [])];
+  const entries = [...(state.entries || [])];
+  const parts = [...(state.parts || [])];
 
   const cloudTomb = d.tomb || {};
   Object.keys(cloudTomb).forEach((id) => {
@@ -211,10 +340,6 @@ export function mergeCloud(state: AppState, d: any): { nextState: AppState; chan
     ch++;
   }
 
-  [...nv, ...ne, ...np].forEach((x) => {
-    if (!seen.has(x.id)) back++;
-  });
-
   const gpsRoutes: GpsTrip[] = [...(state.gpsRoutes || [])];
   const seenRoutes = new Set(gpsRoutes.map((r) => r.id));
   (d.gpsRoutes || []).forEach((r: GpsTrip) => {
@@ -233,8 +358,15 @@ export function mergeCloud(state: AppState, d: any): { nextState: AppState; chan
     .slice(0, 200);
   if (ng.length !== gpsRoutes.length) ch++;
 
+  [...nv, ...ne, ...np, ...ng].forEach((x) => {
+    if (!seen.has(x.id)) back++;
+  });
+
   let cur = state.cur;
-  if (!cur && nv[0]) {
+  if ((!cur || !nv.some((v) => v.id === cur)) && d.cur && nv.some((v) => v.id === d.cur)) {
+    cur = d.cur;
+    ch++;
+  } else if ((!cur || !nv.some((v) => v.id === cur)) && nv[0]) {
     cur = nv[0].id;
     ch++;
   }
@@ -255,71 +387,32 @@ export function mergeCloud(state: AppState, d: any): { nextState: AppState; chan
 
 export function initGoogleSync(
   onStatus: (status: string) => void,
-  onRemoteUpdate: (updater: (prev: AppState) => AppState) => void,
-  getState: () => AppState
+  _onRemoteUpdate: (updater: (prev: AppState) => AppState) => void,
+  _getState: () => AppState
 ) {
-  const clientId = getStoredClientId();
-  if (clientId.indexOf('DAN_') === 0) {
-    onStatus('Cần Client ID để đồng bộ Google Drive');
-    return;
-  }
+  let remembered = false;
+  try {
+    remembered = localStorage.getItem('soxe_gd') === '1';
+  } catch {}
 
-  let n = 0;
-  const w = setInterval(() => {
-    const win = window as any;
-    if (win.google && win.google.accounts && win.google.accounts.oauth2) {
-      clearInterval(w);
-      tc = win.google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'https://www.googleapis.com/auth/drive.appdata',
-        callback: (r: any) => pend && pend.cb(r),
-        error_callback: (e: any) => pend && pend.err(e),
-      });
-      let m = false;
-      try {
-        m = localStorage.getItem('soxe_gd') === '1';
-      } catch (e) {}
-      if (m && tokenOk()) {
-        isConnected = true;
-        onStatus('Google Drive sẵn sàng');
-      } else if (m) {
-        onStatus('Sẵn sàng đồng bộ Google Drive');
-      } else {
-        onStatus('Chưa kết nối Google Drive');
-      }
-    } else if (++n > 50) {
-      clearInterval(w);
-      onStatus('Chưa tải được dịch vụ Google. Sẵn sàng hoạt động ngoại tuyến.');
-    }
-  }, 200);
+  if (hasActiveDriveToken()) {
+    onStatus('Google Drive đang đồng bộ tự động');
+  } else if (remembered || firebaseAuth.currentUser) {
+    onStatus('Đã liên kết Google · Bấm "Đồng bộ Drive" để tải dữ liệu mới nhất');
+  } else {
+    onStatus('Chưa kết nối Google Drive');
+  }
 }
 
 export async function connectGoogleDrive(
   onStatus: (status: string) => void,
   onRemoteUpdate: (updater: (prev: AppState) => AppState) => void,
-  getState: () => AppState
-) {
-  if (/Zalo|FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|TikTok|; wv\)/i.test(navigator.userAgent || '')) {
-    onStatus(
-      'Bạn đang mở trong trình duyệt của ứng dụng khác (Zalo, Facebook…). Google không cho đăng nhập ở đây. Hãy mở link bằng Chrome hoặc Safari.'
-    );
-    return;
-  }
-
-  try {
-    await getToken();
-    isConnected = true;
-    await syncNow(onStatus, onRemoteUpdate, getState);
-  } catch (e: any) {
-    const t = String(e?.message || e || '');
-    onStatus(
-      t.indexOf('popup_failed') === 0
-        ? 'Trình duyệt chặn cửa sổ đăng nhập. Hãy cho phép pop-up cho trang này rồi bấm lại.'
-        : t === 'popup_closed'
-        ? 'Bạn đã đóng cửa sổ đăng nhập. Bấm “Kết nối Google Drive” để thử lại.'
-        : 'Chưa kết nối được. Bấm “Kết nối Google Drive” để thử lại.'
-    );
-  }
+  getState: () => AppState,
+  forceSelectAccount = false
+): Promise<{ user: User; accessToken: string }> {
+  const authRes = await googleSignInForDrive(forceSelectAccount);
+  await syncNow(onStatus, onRemoteUpdate, getState);
+  return authRes;
 }
 
 export async function syncNow(
@@ -335,29 +428,36 @@ export async function syncNow(
   onStatus('Đang đồng bộ Google Drive…');
 
   try {
-    const d = await pullDrive();
-    let backCount = 1;
+    const cloudData = await pullDrive();
+    const localSnapshot = getState();
+    let finalStateToUpload: AppState = localSnapshot;
+    let needsUpload = !cloudData;
 
-    if (d) {
-      let shouldBack = 0;
-      onRemoteUpdate((prev) => {
-        const res = mergeCloud(prev, d);
-        shouldBack = res.back;
-        return res.nextState;
-      });
-      backCount = shouldBack;
+    if (cloudData) {
+      // Compute merge synchronously BEFORE updating React state so we never
+      // read stale pre-merge state when deciding/uploading back to Drive.
+      const res = mergeCloud(localSnapshot, cloudData);
+      finalStateToUpload = res.nextState;
+      if (res.changed) {
+        onRemoteUpdate(() => res.nextState);
+      }
+      if (res.back > 0) {
+        needsUpload = true;
+      }
     }
 
-    if (!d || backCount > 0) {
-      await uploadDrive(getState());
+    if (needsUpload) {
+      await uploadDrive(finalStateToUpload);
     }
 
     onStatus(
       'Đã đồng bộ Google Drive lúc ' +
         new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
     );
-  } catch (e) {
-    onStatus('Chưa đồng bộ được. Bấm “Kết nối Google Drive” để thử lại');
+  } catch (e: any) {
+    const msg = e?.message || 'Chưa đồng bộ được. Bấm "Kết nối Google Drive" để thử lại';
+    onStatus(msg);
+    throw e;
   } finally {
     isBusy = false;
     if (again) {
@@ -372,7 +472,9 @@ export function scheduleDrivePush(
   onRemoteUpdate: (updater: (prev: AppState) => AppState) => void,
   getState: () => AppState
 ) {
-  if (!isConnected || !tokenOk()) return;
+  if (!hasActiveDriveToken()) return;
   if (pushTimer) clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => syncNow(onStatus, onRemoteUpdate, getState), 700);
+  pushTimer = setTimeout(() => {
+    syncNow(onStatus, onRemoteUpdate, getState).catch(() => {});
+  }, 700);
 }

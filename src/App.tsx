@@ -5,6 +5,10 @@ import {
   connectGoogleDrive,
   initGoogleSync,
   scheduleDrivePush,
+  subscribeDriveAuth,
+  syncNow,
+  hasActiveDriveToken,
+  fetchGoogleUserProfile,
 } from './utils/sync';
 import { playWarpSound } from './utils/sound';
 import { Header } from './components/Header';
@@ -112,6 +116,7 @@ export function App() {
   });
 
   const [syncStatus, setSyncStatus] = useState<string>('');
+  const [hasDriveToken, setHasDriveToken] = useState<boolean>(() => hasActiveDriveToken());
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [appliedCommand, setAppliedCommand] = useState<ParsedCommand | null>(null);
 
@@ -179,15 +184,89 @@ export function App() {
     });
   };
 
-  // Setup Google Drive sync listener & Background MP3 music autoplay
+  // Setup Google Drive sync listener, Auth token status & Background MP3 music autoplay
   useEffect(() => {
     initGoogleSync(
       setSyncStatus,
       (remoteUpdater) => updateStateAndPersist(remoteUpdater),
       () => stateRef.current
     );
+    const unsubAuth = subscribeDriveAuth((_signedIn, hasTok) => {
+      setHasDriveToken(hasTok);
+    });
     initAutoPlayOnUserGesture();
+    return () => {
+      unsubAuth();
+    };
   }, []);
+
+  // Auto-sync with Google Drive on focus/visibility & every 45s while Drive session is active
+  useEffect(() => {
+    if (!hasDriveToken) return;
+
+    const runAutoSync = () => {
+      if (!hasActiveDriveToken()) return;
+      syncNow(
+        setSyncStatus,
+        (remoteUpdater) => updateStateAndPersist(remoteUpdater),
+        () => stateRef.current
+      ).catch(() => {});
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runAutoSync();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const timer = setInterval(runAutoSync, 45000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearInterval(timer);
+    };
+  }, [hasDriveToken]);
+
+  const handleQuickConnectOrSyncDrive = async () => {
+    try {
+      if (hasActiveDriveToken()) {
+        await syncNow(
+          setSyncStatus,
+          (remoteUpdater) => updateStateAndPersist(remoteUpdater),
+          () => stateRef.current
+        );
+      } else {
+        const { user } = await connectGoogleDrive(
+          setSyncStatus,
+          (remoteUpdater) => updateStateAndPersist(remoteUpdater),
+          () => stateRef.current,
+          false
+        );
+        const profile = await fetchGoogleUserProfile();
+        const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+        const nextUser: UserAccount = {
+          id: currentUser?.id || `usr-g-${user.uid || Date.now()}`,
+          email: user.email || profile?.email || currentUser?.email || 'google.user@gmail.com',
+          name: user.displayName || profile?.name || currentUser?.name || 'Tài khoản Google',
+          avatar: user.photoURL || profile?.avatar || currentUser?.avatar || '☁️',
+          provider: 'google',
+          createdAt: currentUser?.createdAt || new Date().toISOString(),
+          lastSync: `Đã đồng bộ lúc ${nowStr}`,
+          remember: true,
+        };
+        setCurrentUser(nextUser);
+        try {
+          localStorage.setItem('veo_user_account', JSON.stringify(nextUser));
+          localStorage.setItem('soxe_gd', '1');
+        } catch {}
+      }
+    } catch (err: any) {
+      setSyncStatus(err?.message || 'Chưa kết nối được Google Drive');
+    }
+  };
 
   const handleToggleSound = () => {
     const nextVal = !soundEnabled;
@@ -568,9 +647,11 @@ export function App() {
             setAuthModalOpen(false);
           }}
           appState={state}
+          getLatestState={() => stateRef.current}
           onRestoreState={(newState) => updateStateAndPersist(() => newState)}
           syncStatus={syncStatus}
           onUpdateSyncStatus={setSyncStatus}
+          hasDriveToken={hasDriveToken}
         />
       </>
     );
@@ -607,6 +688,8 @@ export function App() {
           onToggleSound={handleToggleSound}
           currentUser={currentUser}
           onOpenAuth={() => setAuthModalOpen(true)}
+          hasDriveToken={hasDriveToken}
+          onQuickSyncDrive={handleQuickConnectOrSyncDrive}
         />
 
         {/* Empty Garage Onboarding for First Time Users */}
@@ -766,9 +849,11 @@ export function App() {
           currentUser={currentUser}
           onUserChange={(usr) => setCurrentUser(usr)}
           appState={state}
+          getLatestState={() => stateRef.current}
           onRestoreState={(newState) => updateStateAndPersist(() => newState)}
           syncStatus={syncStatus}
           onUpdateSyncStatus={setSyncStatus}
+          hasDriveToken={hasDriveToken}
         />
 
         {state.vehicles.length > 0 && (
@@ -894,13 +979,7 @@ export function App() {
                     }
                   }}
                   onMergeState={handleMergeBackup}
-                  onConnectDrive={() =>
-                    connectGoogleDrive(
-                      setSyncStatus,
-                      (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-                      () => stateRef.current
-                    )
-                  }
+                  onConnectDrive={handleQuickConnectOrSyncDrive}
                 />
               </>
             )}
