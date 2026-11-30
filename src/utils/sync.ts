@@ -128,6 +128,11 @@ export async function googleSignInForDrive(
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       throw new Error('Bạn đã đóng cửa sổ đăng nhập Google.');
     }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        `Tên miền (${window.location.hostname}) chưa được cấp quyền đăng nhập Google. Bạn hãy mở trên link chính của ứng dụng hoặc dùng Tài khoản thiết bị + Sao lưu JSON.`
+      );
+    }
     throw err;
   } finally {
     isSigningIn = false;
