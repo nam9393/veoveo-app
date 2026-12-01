@@ -9,6 +9,11 @@ import {
   fetchGoogleUserProfile,
   hasActiveDriveToken,
   signOutGoogleSync,
+  getStoredClientId,
+  getDefaultClientId,
+  saveClientId,
+  clearCustomClientId,
+  hasCustomClientId,
 } from '../utils/sync';
 
 interface AuthModalProps {
@@ -46,9 +51,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingAction, setPendingAction] = useState<'upload' | 'restore' | null>(null);
   const [notice, setNotice] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [showClientIdConfig, setShowClientIdConfig] = useState(false);
+  const [clientIdInput, setClientIdInput] = useState(() => getStoredClientId());
 
   useEffect(() => {
-    if (notice) {
+    if (notice && notice.type !== 'error') {
       const t = setTimeout(() => setNotice(null), 6000);
       return () => clearTimeout(t);
     }
@@ -59,17 +66,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const latestState = () => (getLatestState ? getLatestState() : appState);
 
   const saveUserSession = (usr: UserAccount, keepSignedIn: boolean) => {
-    if (keepSignedIn) {
-      localStorage.setItem('veo_user_account', JSON.stringify(usr));
-      if (usr.provider === 'google') {
-        localStorage.setItem('soxe_gd', '1');
+    try {
+      if (keepSignedIn) {
+        localStorage.setItem('veo_user_account', JSON.stringify(usr));
+        sessionStorage.removeItem('veo_user_account');
+        if (usr.provider === 'google') {
+          localStorage.setItem('soxe_gd', '1');
+        }
+      } else {
+        sessionStorage.setItem('veo_user_account', JSON.stringify(usr));
+        localStorage.removeItem('veo_user_account');
       }
-    } else {
-      sessionStorage.setItem('veo_user_account', JSON.stringify(usr));
-    }
+    } catch {}
   };
 
-  // Official Google Sign-In via Firebase Auth + Drive AppData sync
+  // Google Sign-In via Firebase Auth (primary) + GIS fallback + Drive AppData sync
   const handleGoogleSignIn = async (forceSelectAccount = false) => {
     setIsSyncing(true);
     setPendingAction(null);
@@ -79,7 +90,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     });
 
     try {
-      const { user } = await connectGoogleDrive(
+      const authRes = await connectGoogleDrive(
         (st) => onUpdateSyncStatus(st),
         (updater) => {
           onRestoreState(updater(latestState()));
@@ -87,6 +98,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         latestState,
         forceSelectAccount
       );
+      const { user, syncError } = authRes;
 
       const profile = await fetchGoogleUserProfile();
       const realName = user.displayName || profile?.name || name || 'Tài khoản Google';
@@ -101,24 +113,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         avatar: realAvatar,
         provider: 'google',
         createdAt: currentUser?.createdAt || new Date().toISOString(),
-        lastSync: `Đã đồng bộ lúc ${nowStr}`,
+        lastSync: syncError ? 'Chưa đồng bộ được Drive' : `Đã đồng bộ lúc ${nowStr}`,
         remember,
       };
 
       saveUserSession(googleUser, remember);
       onUserChange(googleUser);
-      setNotice({
-        msg: `Chào mừng ${realName}! Dữ liệu xe và nhật ký GPS đã đồng bộ qua Google Drive.`,
-        type: 'success',
-      });
-      setTimeout(() => {
-        onClose();
-      }, 1100);
+
+      if (syncError) {
+        setNotice({
+          msg: `Đã đăng nhập Google (${realEmail}), nhưng đồng bộ Drive chưa hoàn tất: ${syncError}`,
+          type: 'error',
+        });
+      } else {
+        setNotice({
+          msg: `Chào mừng ${realName}! Dữ liệu xe và nhật ký GPS đã đồng bộ qua Google Drive.`,
+          type: 'success',
+        });
+        if (!isLocked) {
+          setTimeout(() => {
+            onClose();
+          }, 1100);
+        }
+      }
     } catch (err: any) {
-      setNotice({
-        msg: err?.message || 'Chưa đăng nhập được Google. Vui lòng thử lại.',
-        type: 'error',
-      });
+      const msg = err?.message || 'Chưa đăng nhập được Google. Vui lòng thử lại.';
+      setNotice({ msg, type: 'error' });
+      if (/tên miền|client id|origin|unauthorized-domain/i.test(msg)) {
+        setShowClientIdConfig(true);
+      }
     } finally {
       setIsSyncing(false);
     }
@@ -185,13 +208,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setPendingAction(null);
     setNotice({ msg: 'Đang đồng bộ 2 chiều với Google Drive (PC ↔ Điện thoại)...', type: 'info' });
     try {
+      let signedInUser = currentUser;
       if (!hasActiveDriveToken()) {
-        await connectGoogleDrive(
+        const authRes = await connectGoogleDrive(
           (st) => onUpdateSyncStatus(st),
           (updater) => onRestoreState(updater(latestState())),
           latestState,
           false
         );
+        const profile = await fetchGoogleUserProfile();
+        const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+        signedInUser = {
+          id: currentUser?.provider === 'google' ? currentUser.id : `usr-g-${authRes.user.uid || Date.now()}`,
+          email: authRes.user.email || profile?.email || currentUser?.email || 'google.user@gmail.com',
+          name: authRes.user.displayName || profile?.name || currentUser?.name || 'Tài khoản Google',
+          avatar: authRes.user.photoURL || profile?.avatar || currentUser?.avatar || '🚗',
+          provider: 'google',
+          createdAt: currentUser?.createdAt || new Date().toISOString(),
+          lastSync: authRes.syncError ? 'Chưa đồng bộ được Drive' : `Đồng bộ lúc ${nowStr}`,
+          remember,
+        };
+        onUserChange(signedInUser);
+        saveUserSession(signedInUser, remember);
+        if (authRes.syncError) {
+          throw new Error(authRes.syncError);
+        }
       } else {
         await withTimeout(
           syncNow(
@@ -202,14 +243,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           15000,
           'Đồng bộ Google Drive'
         );
+        const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+        if (signedInUser) {
+          const updated = { ...signedInUser, lastSync: `Đồng bộ lúc ${nowStr}` };
+          onUserChange(updated);
+          saveUserSession(updated, remember);
+        }
       }
 
-      const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-      if (currentUser) {
-        const updated = { ...currentUser, lastSync: `Đồng bộ lúc ${nowStr}` };
-        onUserChange(updated);
-        saveUserSession(updated, remember);
-      }
       setNotice({
         msg: 'Đồng bộ 2 chiều Google Drive thành công! Dữ liệu trên thiết bị này đã khớp với đám mây.',
         type: 'success',
@@ -232,19 +273,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     try {
       if (!hasActiveDriveToken()) {
-        await connectGoogleDrive(
+        const authRes = await connectGoogleDrive(
           (st) => onUpdateSyncStatus(st),
           (updater) => onRestoreState(updater(latestState())),
           latestState,
           false
         );
+        if (authRes.syncError && !hasActiveDriveToken()) {
+          throw new Error(authRes.syncError);
+        }
       }
       const snapshot = latestState();
       await withTimeout(uploadDrive(snapshot), 12000, 'Tải lên Drive');
       const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
       onUpdateSyncStatus(`Đã lưu đám mây lúc ${nowStr}`);
       if (currentUser) {
-        const updated = { ...currentUser, lastSync: `Tải lên lúc ${nowStr}` };
+        const updated = { ...currentUser, provider: 'google' as const, lastSync: `Tải lên lúc ${nowStr}` };
         onUserChange(updated);
         saveUserSession(updated, remember);
       }
@@ -267,12 +311,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     try {
       if (!hasActiveDriveToken()) {
-        await connectGoogleDrive(
+        const authRes = await connectGoogleDrive(
           (st) => onUpdateSyncStatus(st),
           (updater) => onRestoreState(updater(latestState())),
           latestState,
           false
         );
+        if (authRes.syncError && !hasActiveDriveToken()) {
+          throw new Error(authRes.syncError);
+        }
       }
       const data = await withTimeout(pullDrive(), 12000, 'Tải từ Drive');
       if (!data) {
@@ -285,7 +332,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
         onUpdateSyncStatus(`Đã tải từ Google Drive lúc ${nowStr}`);
         if (currentUser) {
-          const updated = { ...currentUser, lastSync: `Khôi phục lúc ${nowStr}` };
+          const updated = { ...currentUser, provider: 'google' as const, lastSync: `Khôi phục lúc ${nowStr}` };
           onUserChange(updated);
           saveUserSession(updated, remember);
         }
@@ -302,6 +349,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     } finally {
       setIsSyncing(false);
     }
+  };
+
+  const handleSaveClientId = () => {
+    const val = clientIdInput.trim();
+    if (!val.endsWith('.apps.googleusercontent.com')) {
+      setNotice({
+        msg: 'Client ID phải kết thúc bằng .apps.googleusercontent.com',
+        type: 'error',
+      });
+      return;
+    }
+    saveClientId(val);
+    setNotice({
+      msg: 'Đã lưu Google Client ID! Hãy bấm "Đăng nhập với Google" để kết nối.',
+      type: 'success',
+    });
+  };
+
+  const handleResetClientId = () => {
+    clearCustomClientId();
+    const defId = getDefaultClientId();
+    setClientIdInput(defId);
+    setNotice({
+      msg: 'Đã khôi phục Google Client ID mặc định của ứng dụng.',
+      type: 'info',
+    });
   };
 
   const handleLogout = async () => {
@@ -719,8 +792,80 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </svg>
               <span>{isSyncing ? 'Đang đăng nhập & đồng bộ...' : 'Đăng nhập với Google (Đồng bộ Drive)'}</span>
             </button>
-            <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center', marginBottom: '12px' }}>
+            <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center', marginBottom: '8px' }}>
               Đăng nhập cùng 1 tài khoản Google trên PC và điện thoại để dữ liệu tự động khớp nhau.
+            </div>
+
+            {/* Collapsible Client ID config for GitHub Pages / custom domain */}
+            <div style={{ textAlign: 'center', marginBottom: '10px' }}>
+              <button
+                type="button"
+                onClick={() => setShowClientIdConfig((p) => !p)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: hasCustomClientId() ? '#34d399' : '#38bdf8',
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                  padding: 0,
+                }}
+              >
+                {showClientIdConfig
+                  ? '▲ Ẩn cấu hình Google Client ID'
+                  : '⚙️ Cấu hình Google Client ID (GitHub Pages / Tên miền riêng)'}
+              </button>
+
+              {showClientIdConfig && (
+                <div
+                  style={{
+                    marginTop: '8px',
+                    padding: '10px',
+                    borderRadius: '8px',
+                    background: 'rgba(2, 6, 23, 0.6)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    textAlign: 'left',
+                    fontSize: '11px',
+                    color: '#cbd5e1',
+                  }}
+                >
+                  <div style={{ marginBottom: '6px', lineHeight: 1.4 }}>
+                    Origin hiện tại: <code style={{ color: '#fbbf24' }}>{window.location.origin}</code>
+                  </div>
+                  <input
+                    type="text"
+                    value={clientIdInput}
+                    onChange={(e) => setClientIdInput(e.target.value)}
+                    placeholder="Dán Google Client ID (.apps.googleusercontent.com)"
+                    style={{ width: '100%', padding: '7px 9px', fontSize: '11.5px', marginBottom: '6px' }}
+                  />
+                  <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      onClick={handleResetClientId}
+                      style={{
+                        padding: '5px 9px',
+                        borderRadius: '6px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        border: 'none',
+                        color: '#cbd5e1',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Mặc định
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveClientId}
+                      className="pri"
+                      style={{ padding: '5px 10px', borderRadius: '6px', fontSize: '11px' }}
+                    >
+                      Lưu Client ID
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Divider */}

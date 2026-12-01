@@ -1,4 +1,4 @@
-const CACHE_NAME = 'veo-app-v2.3-ghpages';
+const CACHE_NAME = 'veo-app-v2.4-ghpages';
 
 const CORE_ASSETS = [
   './manifest.json',
@@ -33,6 +33,15 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+
+  // Never intercept cross-origin API/auth calls (Google Auth, Firebase, Drive API, OSM tiles)
+  if (
+    url.origin !== self.location.origin &&
+    !url.origin.includes('fonts.googleapis.com') &&
+    !url.origin.includes('fonts.gstatic.com')
+  ) {
+    return;
+  }
 
   // 1. Navigation & HTML: NETWORK FIRST ALWAYS so users always get the latest UI updates
   if (event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/' || url.pathname.endsWith('/')) {

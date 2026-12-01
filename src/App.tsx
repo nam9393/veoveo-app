@@ -169,28 +169,32 @@ export function App() {
   }, [bgConfig, bgImageUrl]);
 
   // Persist state & schedule Google Drive auto-sync
-  const updateStateAndPersist = (updater: (prev: AppState) => AppState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem('soxe_v1', JSON.stringify(next));
-      } catch {}
+  const updateStateAndPersist = (
+    updater: (prev: AppState) => AppState,
+    options?: { skipCloudPush?: boolean }
+  ) => {
+    const next = updater(stateRef.current);
+    stateRef.current = next;
+    setState(next);
+    try {
+      localStorage.setItem('soxe_v1', JSON.stringify(next));
+    } catch {}
+    if (!options?.skipCloudPush) {
       scheduleDrivePush(
         setSyncStatus,
-        (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-        () => next
+        (remoteUpdater) => updateStateAndPersist(remoteUpdater, { skipCloudPush: true }),
+        () => stateRef.current
       );
-      return next;
-    });
+    }
+  };
+
+  const applyRemoteSyncUpdate = (remoteUpdater: (prev: AppState) => AppState) => {
+    updateStateAndPersist(remoteUpdater, { skipCloudPush: true });
   };
 
   // Setup Google Drive sync listener, Auth token status & Background MP3 music autoplay
   useEffect(() => {
-    initGoogleSync(
-      setSyncStatus,
-      (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-      () => stateRef.current
-    );
+    initGoogleSync(setSyncStatus, applyRemoteSyncUpdate, () => stateRef.current);
     const unsubAuth = subscribeDriveAuth((_signedIn, hasTok) => {
       setHasDriveToken(hasTok);
     });
@@ -206,11 +210,7 @@ export function App() {
 
     const runAutoSync = () => {
       if (!hasActiveDriveToken()) return;
-      syncNow(
-        setSyncStatus,
-        (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-        () => stateRef.current
-      ).catch(() => {});
+      syncNow(setSyncStatus, applyRemoteSyncUpdate, () => stateRef.current).catch(() => {});
     };
 
     const onFocusOrVisible = () => {
@@ -230,41 +230,46 @@ export function App() {
     };
   }, [hasDriveToken]);
 
-  const handleQuickConnectOrSyncDrive = async () => {
+  const handleQuickConnectOrSyncDrive = async (): Promise<{ ok: boolean; message: string }> => {
     try {
       if (hasActiveDriveToken()) {
-        await syncNow(
-          setSyncStatus,
-          (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-          () => stateRef.current
-        );
-      } else {
-        const { user } = await connectGoogleDrive(
-          setSyncStatus,
-          (remoteUpdater) => updateStateAndPersist(remoteUpdater),
-          () => stateRef.current,
-          false
-        );
-        const profile = await fetchGoogleUserProfile();
-        const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-        const nextUser: UserAccount = {
-          id: currentUser?.id || `usr-g-${user.uid || Date.now()}`,
-          email: user.email || profile?.email || currentUser?.email || 'google.user@gmail.com',
-          name: user.displayName || profile?.name || currentUser?.name || 'Tài khoản Google',
-          avatar: user.photoURL || profile?.avatar || currentUser?.avatar || '☁️',
-          provider: 'google',
-          createdAt: currentUser?.createdAt || new Date().toISOString(),
-          lastSync: `Đã đồng bộ lúc ${nowStr}`,
-          remember: true,
-        };
-        setCurrentUser(nextUser);
-        try {
-          localStorage.setItem('veo_user_account', JSON.stringify(nextUser));
-          localStorage.setItem('soxe_gd', '1');
-        } catch {}
+        await syncNow(setSyncStatus, applyRemoteSyncUpdate, () => stateRef.current);
+        return { ok: true, message: 'Đã đồng bộ dữ liệu 2 chiều với Google Drive thành công!' };
       }
+
+      const authRes = await connectGoogleDrive(
+        setSyncStatus,
+        applyRemoteSyncUpdate,
+        () => stateRef.current,
+        false
+      );
+      const { user, syncError } = authRes;
+      const profile = await fetchGoogleUserProfile();
+      const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+      const nextUser: UserAccount = {
+        id: currentUser?.id || `usr-g-${user.uid || Date.now()}`,
+        email: user.email || profile?.email || currentUser?.email || 'google.user@gmail.com',
+        name: user.displayName || profile?.name || currentUser?.name || 'Tài khoản Google',
+        avatar: user.photoURL || profile?.avatar || currentUser?.avatar || '☁️',
+        provider: 'google',
+        createdAt: currentUser?.createdAt || new Date().toISOString(),
+        lastSync: syncError ? currentUser?.lastSync || 'Chưa đồng bộ được' : `Đã đồng bộ lúc ${nowStr}`,
+        remember: true,
+      };
+      setCurrentUser(nextUser);
+      try {
+        localStorage.setItem('veo_user_account', JSON.stringify(nextUser));
+        localStorage.setItem('soxe_gd', '1');
+      } catch {}
+
+      if (syncError) {
+        return { ok: false, message: syncError };
+      }
+      return { ok: true, message: `Đã kết nối Google (${nextUser.email}) & đồng bộ Drive thành công!` };
     } catch (err: any) {
-      setSyncStatus(err?.message || 'Chưa kết nối được Google Drive');
+      const msg = err?.message || 'Chưa kết nối được Google Drive';
+      setSyncStatus(msg);
+      return { ok: false, message: msg };
     }
   };
 
@@ -648,7 +653,7 @@ export function App() {
           }}
           appState={state}
           getLatestState={() => stateRef.current}
-          onRestoreState={(newState) => updateStateAndPersist(() => newState)}
+          onRestoreState={(newState) => updateStateAndPersist(() => newState, { skipCloudPush: true })}
           syncStatus={syncStatus}
           onUpdateSyncStatus={setSyncStatus}
           hasDriveToken={hasDriveToken}
@@ -850,7 +855,7 @@ export function App() {
           onUserChange={(usr) => setCurrentUser(usr)}
           appState={state}
           getLatestState={() => stateRef.current}
-          onRestoreState={(newState) => updateStateAndPersist(() => newState)}
+          onRestoreState={(newState) => updateStateAndPersist(() => newState, { skipCloudPush: true })}
           syncStatus={syncStatus}
           onUpdateSyncStatus={setSyncStatus}
           hasDriveToken={hasDriveToken}

@@ -2,7 +2,12 @@ import React, { useRef, useState } from 'react';
 import { AppState, Vehicle } from '../types';
 import { ENTRY_TYPES } from '../constants';
 import { today } from '../utils/calc';
-import { getStoredClientId, saveClientId } from '../utils/sync';
+import {
+  getStoredClientId,
+  getDefaultClientId,
+  saveClientId,
+  clearCustomClientId,
+} from '../utils/sync';
 import {
   getAIPersona,
   setAIPersona,
@@ -17,7 +22,7 @@ interface DataManagerProps {
   onEditVehicle: () => void;
   onDeleteVehicle: () => void;
   onMergeState: (imported: any) => void;
-  onConnectDrive: () => void;
+  onConnectDrive: () => Promise<{ ok: boolean; message: string } | void>;
 }
 
 export const DataManager: React.FC<DataManagerProps> = ({
@@ -37,6 +42,7 @@ export const DataManager: React.FC<DataManagerProps> = ({
   const [manualText, setManualText] = useState('');
   const [clientId, setClientId] = useState(getStoredClientId());
   const [showCidBox, setShowCidBox] = useState(false);
+  const [isConnectingDrive, setIsConnectingDrive] = useState(false);
   const [persona, setPersonaState] = useState<AIPersona>(getAIPersona());
 
   const handleSelectPersona = (p: AIPersona) => {
@@ -195,6 +201,23 @@ export const DataManager: React.FC<DataManagerProps> = ({
     }
   };
 
+  const handleConnectDriveClick = async () => {
+    setIsConnectingDrive(true);
+    setMsg('Đang kết nối tài khoản Google và đồng bộ dữ liệu với Google Drive...');
+    try {
+      const res = await onConnectDrive();
+      if (res && typeof res === 'object' && 'message' in res) {
+        setMsg(res.message);
+      } else {
+        setMsg('Đã hoàn tất kết nối & đồng bộ Google Drive!');
+      }
+    } catch (err: any) {
+      setMsg(err?.message || 'Chưa kết nối được Google Drive. Vui lòng thử lại.');
+    } finally {
+      setIsConnectingDrive(false);
+    }
+  };
+
   const handleSaveClientId = () => {
     const val = clientId.trim();
     if (!val.endsWith('.apps.googleusercontent.com')) {
@@ -202,7 +225,13 @@ export const DataManager: React.FC<DataManagerProps> = ({
       return;
     }
     saveClientId(val);
-    window.location.reload();
+    setMsg('Đã lưu Google Client ID! Hãy bấm "Kết nối Google Drive" để đăng nhập.');
+  };
+
+  const handleResetClientId = () => {
+    clearCustomClientId();
+    setClientId(getDefaultClientId());
+    setMsg('Đã khôi phục Google Client ID mặc định của ứng dụng.');
   };
 
   return (
@@ -247,10 +276,11 @@ export const DataManager: React.FC<DataManagerProps> = ({
             type="button"
             id="gsign"
             className="pri"
-            onClick={onConnectDrive}
-            style={{ padding: '9px 12px', fontSize: '12.5px' }}
+            disabled={isConnectingDrive}
+            onClick={handleConnectDriveClick}
+            style={{ padding: '9px 12px', fontSize: '12.5px', cursor: isConnectingDrive ? 'wait' : 'pointer' }}
           >
-            ☁️ Kết nối Google Drive
+            {isConnectingDrive ? '⏳ Đang kết nối Drive...' : '☁️ Kết nối Google Drive'}
           </button>
 
           <button
@@ -354,6 +384,9 @@ export const DataManager: React.FC<DataManagerProps> = ({
             />
             <button type="button" id="cidsave" className="pri" onClick={handleSaveClientId} style={{ padding: '8px 16px' }}>
               Lưu Client ID
+            </button>
+            <button type="button" onClick={handleResetClientId} style={{ padding: '8px 12px', fontSize: '12px' }}>
+              Khôi phục mặc định
             </button>
           </div>
         )}
